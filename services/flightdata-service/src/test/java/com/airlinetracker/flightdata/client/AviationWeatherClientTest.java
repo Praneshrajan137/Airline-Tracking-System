@@ -169,4 +169,52 @@ class AviationWeatherClientTest {
         assertThat(obs.get("KJFK").getWindowAligned()).isTrue();
         verify(0, getRequestedFor(urlPathEqualTo("/metar")));
     }
+
+    @Test
+    void parsesTafKnownHazardsAndCorridorIntersectingSigmets() {
+        Instant dep = Instant.parse("2026-12-18T14:00:00Z");
+        stubFor(get(urlPathEqualTo("/taf"))
+                .withQueryParam("ids", equalTo("KATL,KJFK"))
+                .willReturn(okJson("""
+                        [
+                          {
+                            "icaoId": "KJFK",
+                            "issueTime": "2026-12-18T05:30:00Z",
+                            "validTimeFrom": "2026-12-18T06:00:00Z",
+                            "validTimeTo": "2026-12-19T06:00:00Z",
+                            "rawTAF": "TAF KJFK 180530Z 1806/1906 04020G32KT 1SM +TSRA OVC005",
+                            "fcsts": [{"wxString": "+TSRA", "visib": "1", "clouds": [{"cover": "OVC", "base": 500}]}]
+                          }
+                        ]
+                        """)));
+        stubFor(get(urlPathEqualTo("/sigmet"))
+                .willReturn(okJson("""
+                        [
+                          {
+                            "icaoId": "KZDC",
+                            "hazard": "CONVECTIVE",
+                            "validTimeFrom": "2026-12-18T13:00:00Z",
+                            "validTimeTo": "2026-12-18T17:00:00Z",
+                            "rawAirSigmet": "CONVECTIVE SIGMET 42E VA NC",
+                            "coords": [{"lat": 37.5, "lon": -78.0}, {"lat": 38.0, "lon": -77.5}]
+                          },
+                          {
+                            "icaoId": "KZSE",
+                            "hazard": "TURB",
+                            "validTimeFrom": "2026-12-18T13:00:00Z",
+                            "validTimeTo": "2026-12-18T17:00:00Z",
+                            "rawAirSigmet": "SIGMET PACIFIC NW",
+                            "coords": [{"lat": 47.4, "lon": -122.3}]
+                          }
+                        ]
+                        """)));
+
+        var hazards = client.getForecastAndEnrouteHazards("DAL777", "KATL", "KJFK", dep);
+
+        assertThat(hazards).hasSize(2);
+        assertThat(hazards.get(0).getHazardType()).isEqualTo("TAF_CONVECTIVE");
+        assertThat(hazards.get(0).getAreaOrAirport()).isEqualTo("KJFK");
+        assertThat(hazards.get(1).getHazardType()).isEqualTo("SIGMET");
+        assertThat(hazards.get(1).getPhenomenon()).isEqualTo("CONVECTIVE");
+    }
 }

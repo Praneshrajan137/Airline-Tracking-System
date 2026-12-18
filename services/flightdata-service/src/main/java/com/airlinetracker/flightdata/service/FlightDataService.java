@@ -2,12 +2,15 @@ package com.airlinetracker.flightdata.service;
 
 import com.airlinetracker.contracts.AirportCatalog;
 import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.EnrouteWeatherHazard;
 import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.PeerTrafficCohort;
 import com.airlinetracker.contracts.TelemetryCoverageFlags;
 import com.airlinetracker.contracts.WeatherObservation;
 import com.airlinetracker.flightdata.client.AviationWeatherClient;
 import com.airlinetracker.flightdata.client.FaaNasStatusClient;
 import com.airlinetracker.flightdata.client.FlightAwareClient;
+import com.airlinetracker.flightdata.client.OpenSkyTrafficClient;
 import com.airlinetracker.flightdata.exception.FlightNotFoundException;
 import com.airlinetracker.flightdata.exception.RateLimitExceededException;
 import com.airlinetracker.flightdata.exception.RateLimitUnavailableException;
@@ -33,19 +36,30 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Retrieves and caches candidates with stale fallback, then publishes time-aligned multi-source telemetry. */
 @Slf4j
 @Service
 public class FlightDataService {
     private static final String STALE_CACHE_NAME = "flight-candidates-stale";
+    private static final Pattern FOUR_LETTER = Pattern.compile("\\b([A-Z]{4})\\b");
+    private static final Pattern CONTEXT_IATA = Pattern.compile(
+            "(?i)(?:\\bat|\\bin|\\bfrom|\\bthrough|\\bvia|\\binto|\\bnear|\\()\\s*(?-i:([A-Z]{3}))\\b");
+    private static final Set<String> NON_AIRPORT_THREE = Set.of(
+            "UTC", "GMT", "EST", "CST", "MST", "PST", "FAA", "DOT", "NAS", "ATC", "SMS", "API", "NYC", "USA", "ETA", "NOT", "THE", "AND", "FOR");
+    private static final Set<String> NON_AIRPORT_FOUR = Set.of(
+            "NOAA", "MVFR", "LIFR", "NULL", "NONE", "DEMO", "JSON", "HTTP", "USDO", "WAIT", "WIND", "RAIN", "SNOW", "CREW", "LATE");
 
     private final FlightAwareClient flightAwareClient;
     private final AviationWeatherClient weatherClient;
@@ -53,6 +67,7 @@ public class FlightDataService {
     private final KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate;
     private final CacheManager cacheManager;
     private final TelemetryArchiveService archiveService;
+    private final OpenSkyTrafficClient openSkyClient;
     private final CircuitBreaker circuitBreaker;
     private final Counter cacheMissCounter;
     private final Counter cacheHitCounter;
@@ -71,10 +86,11 @@ public class FlightDataService {
             MeterRegistry meterRegistry,
             CircuitBreakerRegistry cbRegistry,
             ObjectProvider<CacheManager> cacheManagerProvider,
-            ObjectProvider<TelemetryArchiveService> archiveServiceProvider) {
+            ObjectProvider<TelemetryArchiveService> archiveServiceProvider,
+            ObjectProvider<OpenSkyTrafficClient> openSkyClientProvider) {
         this(flightAwareClient, weatherClient, nasStatusClient, kafkaTemplate,
                 meterRegistry, cbRegistry, cacheManagerProvider.getIfAvailable(),
-                archiveServiceProvider.getIfAvailable());
+                archiveServiceProvider.getIfAvailable(), openSkyClientProvider.getIfAvailable());
     }
 
     public FlightDataService(
@@ -85,7 +101,7 @@ public class FlightDataService {
         this(flightAwareClient,
                 new AviationWeatherClient("http://localhost:0", true, 60),
                 new FaaNasStatusClient("http://localhost:0", true),
-                kafkaTemplate, meterRegistry, cbRegistry, (CacheManager) null, null);
+                kafkaTemplate, meterRegistry, cbRegistry, (CacheManager) null, null, null);
     }
 
     public FlightDataService(
@@ -97,7 +113,7 @@ public class FlightDataService {
             CircuitBreakerRegistry cbRegistry,
             CacheManager cacheManager) {
         this(flightAwareClient, weatherClient, nasStatusClient, kafkaTemplate,
-                meterRegistry, cbRegistry, cacheManager, null);
+                meterRegistry, cbRegistry, cacheManager, null, null);
     }
 
     public FlightDataService(
@@ -109,12 +125,27 @@ public class FlightDataService {
             CircuitBreakerRegistry cbRegistry,
             CacheManager cacheManager,
             TelemetryArchiveService archiveService) {
+        this(flightAwareClient, weatherClient, nasStatusClient, kafkaTemplate,
+                meterRegistry, cbRegistry, cacheManager, archiveService, null);
+    }
+
+    public FlightDataService(
+            FlightAwareClient flightAwareClient,
+            AviationWeatherClient weatherClient,
+            FaaNasStatusClient nasStatusClient,
+            KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate,
+            MeterRegistry meterRegistry,
+            CircuitBreakerRegistry cbRegistry,
+            CacheManager cacheManager,
+            TelemetryArchiveService archiveService,
+            OpenSkyTrafficClient openSkyClient) {
         this.flightAwareClient = flightAwareClient;
         this.weatherClient = weatherClient;
         this.nasStatusClient = nasStatusClient;
         this.kafkaTemplate = kafkaTemplate;
         this.cacheManager = cacheManager;
         this.archiveService = archiveService;
+        this.openSkyClient = openSkyClient;
         this.circuitBreaker = cbRegistry.circuitBreaker("flightAwareApi",
                 CircuitBreakerConfig.custom().failureRateThreshold(50).slidingWindowSize(5)
                         .minimumNumberOfCalls(5).waitDurationInOpenState(Duration.ofSeconds(30))
@@ -224,6 +255,14 @@ public class FlightDataService {
         String notes = buildCoverageNotes(effectiveFaaCoverage, weatherCoverage, temporalAlignment);
 
         String cleanNotice = (airlineNotice == null || airlineNotice.isBlank()) ? null : airlineNotice.trim();
+        List<String> mentionedHubs = extractMentionedHubAirports(cleanNotice, origin, destination);
+        List<WeatherObservation> hubWeather = fetchHubWeather(flightData.getIdent(), mentionedHubs, origStart, origEnd);
+        List<EnrouteWeatherHazard> enrouteHazards = weatherClient.getForecastAndEnrouteHazards(
+                flightData.getIdent(), origin, destination, origStart);
+        PeerTrafficCohort peerTraffic = openSkyClient != null
+                ? openSkyClient.fetchPeerCohort(
+                        flightData.getIdent(), origin, destination, origStart, origEnd, destStart, destEnd)
+                : null;
 
         return DisruptionTelemetryEvent.builder()
                 .flight(flightData)
@@ -239,6 +278,10 @@ public class FlightDataService {
                 .eventCreatedAt(Instant.now())
                 .airlineNoticeText(cleanNotice)
                 .weatherWindowHistory(weatherResult.windowHistory())
+                .peerTraffic(peerTraffic)
+                .enrouteHazards(enrouteHazards)
+                .mentionedHubAirports(mentionedHubs)
+                .hubWeather(hubWeather)
                 .build();
     }
 
@@ -349,6 +392,61 @@ public class FlightDataService {
             }
         }
         return "US_FAA_PAST_UNARCHIVED";
+    }
+
+    static List<String> extractMentionedHubAirports(String notice, String originCode, String destCode) {
+        if (notice == null || notice.isBlank()) return List.of();
+        Set<String> excluded = new LinkedHashSet<>();
+        addExcludedCodeVariants(originCode, excluded);
+        addExcludedCodeVariants(destCode, excluded);
+
+        String trimmed = notice.trim();
+        Set<String> hubs = new LinkedHashSet<>();
+        Matcher four = FOUR_LETTER.matcher(trimmed);
+        while (four.find() && hubs.size() < 2) {
+            String token = four.group(1);
+            if (!NON_AIRPORT_FOUR.contains(token) && AirportCatalog.isKnownIcao(token) && !excluded.contains(token)) {
+                hubs.add(token);
+            }
+        }
+        Matcher three = CONTEXT_IATA.matcher(trimmed);
+        while (three.find() && hubs.size() < 2) {
+            String token = three.group(1);
+            if (!NON_AIRPORT_THREE.contains(token) && AirportCatalog.isKnownIata(token) && !excluded.contains(token)) {
+                String icao = AirportCatalog.toIcao(token);
+                if (icao != null && !excluded.contains(icao)) hubs.add(icao);
+            }
+        }
+        return List.copyOf(hubs);
+    }
+
+    private static void addExcludedCodeVariants(String code, Set<String> excluded) {
+        if (code == null || code.isBlank()) return;
+        String upper = code.trim().toUpperCase(Locale.ROOT);
+        excluded.add(upper);
+        AirportCatalog.findByCode(upper).ifPresent(info -> {
+            excluded.add(info.icao());
+            if (!info.iata().isEmpty()) excluded.add(info.iata());
+            if (!info.faaLid().isEmpty()) excluded.add(info.faaLid());
+        });
+    }
+
+    private List<WeatherObservation> fetchHubWeather(
+            String ident, List<String> hubs, Instant start, Instant end) {
+        if (hubs == null || hubs.isEmpty()) return List.of();
+        Instant hubStart = start != null ? start.minus(Duration.ofHours(3)) : null;
+        Instant hubEnd = end != null ? end : start;
+        String hub1 = hubs.get(0);
+        String hub2 = hubs.size() > 1 ? hubs.get(1) : null;
+        var res = weatherClient.getObservationsForWindow(ident, hub1, hub2, hubStart, hubEnd, hubStart, hubEnd);
+        List<WeatherObservation> list = new ArrayList<>();
+        WeatherObservation w1 = lookupWeather(res.selectedByAirport(), hub1);
+        if (w1 != null) list.add(w1);
+        if (hub2 != null) {
+            WeatherObservation w2 = lookupWeather(res.selectedByAirport(), hub2);
+            if (w2 != null) list.add(w2);
+        }
+        return List.copyOf(list);
     }
 
     private static WeatherObservation lookupWeather(Map<String, WeatherObservation> map, String code) {

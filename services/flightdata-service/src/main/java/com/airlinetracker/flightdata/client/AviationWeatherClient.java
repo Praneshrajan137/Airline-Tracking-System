@@ -1,6 +1,7 @@
 package com.airlinetracker.flightdata.client;
 
 import com.airlinetracker.contracts.AirportCatalog;
+import com.airlinetracker.contracts.EnrouteWeatherHazard;
 import com.airlinetracker.contracts.WeatherObservation;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,6 +46,7 @@ public class AviationWeatherClient {
             boolean anyWindowAligned) {}
 
     private record CachedMetarPayload(Map<String, List<WeatherObservation>> byAirport, Instant expiresAt) {}
+    private record CachedHazardsPayload(List<EnrouteWeatherHazard> hazards, Instant expiresAt) {}
 
     private final WebClient webClient;
     private final boolean demoMode;
@@ -52,6 +54,7 @@ public class AviationWeatherClient {
     private final AtomicLong windowStartEpochMinute = new AtomicLong(-1L);
     private final AtomicInteger callsInWindow = new AtomicInteger(0);
     private final ConcurrentHashMap<String, CachedMetarPayload> metarCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedHazardsPayload> hazardCache = new ConcurrentHashMap<>();
 
     @Autowired
     public AviationWeatherClient(
@@ -124,6 +127,169 @@ public class AviationWeatherClient {
         }
 
         return new WeatherQueryResult(selected, history, originAligned && destAligned);
+    }
+
+    /**
+     * Fetches NOAA TAF terminal forecasts (Known Hazard lead-time check) and corridor SIGMETs
+     * without requiring any paid keys. Fails soft to empty list on upstream errors.
+     */
+    public List<EnrouteWeatherHazard> getForecastAndEnrouteHazards(
+            String ident, String originCode, String destCode, Instant scheduledOut) {
+        String origin = AirportCatalog.toIcao(originCode);
+        String dest = AirportCatalog.toIcao(destCode);
+        if (origin == null && dest == null) return List.of();
+        if (demoMode) {
+            return DemoTelemetryFixtures.hazardsFor(ident, origin, dest);
+        }
+
+        List<String> ids = List.of(origin, dest).stream().filter(Objects::nonNull).distinct().toList();
+        String cacheKey = "HAZ|" + String.join(",", ids);
+        Instant now = Instant.now();
+        CachedHazardsPayload cached = hazardCache.get(cacheKey);
+        if (cached != null && now.isBefore(cached.expiresAt())) {
+            return cached.hazards();
+        }
+
+        List<EnrouteWeatherHazard> hazards = new ArrayList<>();
+        if (allowClientRequest()) {
+            try {
+                String tafBody = webClient.get()
+                        .uri(uriBuilder -> uriBuilder.path("/taf")
+                                .queryParam("ids", String.join(",", ids))
+                                .queryParam("format", "json")
+                                .build())
+                        .header("User-Agent", USER_AGENT)
+                        .retrieve()
+                        .bodyToMono(String.class)
+                        .timeout(TIMEOUT)
+                        .block();
+                hazards.addAll(parseTafHazards(tafBody));
+            } catch (Exception exception) {
+                log.debug("NOAA TAF fetch failed for {} ({})", ids, exception.getClass().getSimpleName());
+            }
+        }
+        if (allowClientRequest()) {
+            try {
+                String sigmetBody = webClient.get()
+                        .uri(uriBuilder -> uriBuilder.path("/sigmet")
+                                .queryParam("format", "json")
+                                .build())
+                        .header("User-Agent", USER_AGENT)
+                        .retrieve()
+                        .bodyToMono(String.class)
+                        .timeout(TIMEOUT)
+                        .block();
+                hazards.addAll(parseCorridorSigmets(sigmetBody, origin, dest, scheduledOut));
+            } catch (Exception exception) {
+                log.debug("NOAA SIGMET fetch failed ({})", exception.getClass().getSimpleName());
+            }
+        }
+        if (hazardCache.size() >= MAX_CACHE_ENTRIES) {
+            hazardCache.clear();
+        }
+        hazardCache.put(cacheKey, new CachedHazardsPayload(List.copyOf(hazards), now.plus(CACHE_TTL)));
+        return hazards;
+    }
+
+    List<EnrouteWeatherHazard> parseTafHazards(String jsonBody) {
+        List<EnrouteWeatherHazard> out = new ArrayList<>();
+        if (jsonBody == null || jsonBody.isBlank()) return out;
+        try {
+            JsonNode root = JSON.readTree(jsonBody);
+            if (!root.isArray()) return out;
+            for (JsonNode taf : root) {
+                String airport = firstNonBlank(taf, "icaoId", "stationId");
+                Instant issuedAt = parseObsTime(taf.get("issueTime"));
+                Instant validFrom = parseObsTime(taf.get("validTimeFrom"));
+                Instant validTo = parseObsTime(taf.get("validTimeTo"));
+                String rawTaf = nonBlankOrNull(taf.path("rawTAF").asText(null));
+                JsonNode fcsts = taf.get("fcsts");
+                boolean convective = false;
+                boolean ifrForecast = false;
+                if (fcsts != null && fcsts.isArray()) {
+                    for (JsonNode fg : fcsts) {
+                        String wx = fg.path("wxString").asText("").toUpperCase(Locale.ROOT);
+                        if (wx.contains("TS") || wx.contains("GR") || wx.contains("FZ")) convective = true;
+                        Integer ceiling = extractCeilingFt(fg.get("clouds"));
+                        Double vis = parseVisibility(fg.get("visib"));
+                        if ((ceiling != null && ceiling < 1000) || (vis != null && vis < 3.0)) ifrForecast = true;
+                    }
+                }
+                if (convective || ifrForecast) {
+                    out.add(EnrouteWeatherHazard.builder()
+                            .hazardType(convective ? "TAF_CONVECTIVE" : "TAF_IFR_FORECAST")
+                            .areaOrAirport(airport != null ? airport.toUpperCase(Locale.ROOT) : "UNKNOWN")
+                            .phenomenon(convective ? "Convective/freezing TAF forecast" : "IFR ceiling/visibility TAF forecast")
+                            .issuedAt(issuedAt)
+                            .validFrom(validFrom)
+                            .validTo(validTo)
+                            .summary(rawTaf != null ? rawTaf : "NOAA TAF hazardous forecast window")
+                            .build());
+                }
+            }
+        } catch (Exception exception) {
+            log.debug("Failed to parse NOAA TAF JSON ({})", exception.getClass().getSimpleName());
+        }
+        return out;
+    }
+
+    List<EnrouteWeatherHazard> parseCorridorSigmets(
+            String jsonBody, String originIcao, String destIcao, Instant scheduledOut) {
+        List<EnrouteWeatherHazard> out = new ArrayList<>();
+        if (jsonBody == null || jsonBody.isBlank()) return out;
+        var origInfo = AirportCatalog.findByCode(originIcao);
+        var destInfo = AirportCatalog.findByCode(destIcao);
+        if (origInfo.isEmpty() || destInfo.isEmpty()) return out;
+
+        double lonDiff = Math.abs(origInfo.get().longitude() - destInfo.get().longitude());
+        if (lonDiff > 160.0) return out;
+        double minLat = Math.min(origInfo.get().latitude(), destInfo.get().latitude()) - 3.0;
+        double maxLat = Math.max(origInfo.get().latitude(), destInfo.get().latitude()) + 3.0;
+        double minLon = Math.min(origInfo.get().longitude(), destInfo.get().longitude()) - 3.0;
+        double maxLon = Math.max(origInfo.get().longitude(), destInfo.get().longitude()) + 3.0;
+
+        try {
+            JsonNode root = JSON.readTree(jsonBody);
+            if (!root.isArray()) return out;
+            for (JsonNode sig : root) {
+                Instant validFrom = parseObsTime(sig.get("validTimeFrom"));
+                Instant validTo = parseObsTime(sig.get("validTimeTo"));
+                if (scheduledOut != null && validTo != null && validTo.isBefore(scheduledOut.minus(Duration.ofHours(2)))) {
+                    continue;
+                }
+                if (!intersectsCorridor(sig.get("coords"), minLat, maxLat, minLon, maxLon)) continue;
+                String hazard = nonBlankOrDefault(sig.path("hazard").asText(null), "AIRSPACE_HAZARD");
+                String area = firstNonBlank(sig, "icaoId", "firId", "airSigmetType");
+                String raw = firstNonBlank(sig, "rawAirSigmet", "rawSigmet");
+                out.add(EnrouteWeatherHazard.builder()
+                        .hazardType("SIGMET")
+                        .areaOrAirport(area != null ? area : originIcao + "-" + destIcao)
+                        .phenomenon(hazard)
+                        .validFrom(validFrom)
+                        .validTo(validTo)
+                        .summary(raw != null ? raw : "Active SIGMET intersecting route corridor (" + hazard + ")")
+                        .build());
+            }
+        } catch (Exception exception) {
+            log.debug("Failed to parse NOAA SIGMET JSON ({})", exception.getClass().getSimpleName());
+        }
+        return out;
+    }
+
+    private static boolean intersectsCorridor(
+            JsonNode coords, double minLat, double maxLat, double minLon, double maxLon) {
+        if (coords == null || !coords.isArray() || coords.isEmpty()) return false;
+        for (JsonNode pt : coords) {
+            JsonNode latNode = pt.get("lat");
+            JsonNode lonNode = pt.get("lon");
+            if (latNode == null || lonNode == null || !latNode.isNumber() || !lonNode.isNumber()) continue;
+            double lat = latNode.asDouble();
+            double lon = lonNode.asDouble();
+            if (lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Map<String, List<WeatherObservation>> fetchOrCacheMetars(List<String> ids, Integer hours) {

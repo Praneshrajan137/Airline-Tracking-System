@@ -73,6 +73,28 @@ export interface TelemetryCoverageFlags {
   raw_telemetry_source_hash?: string | null;
 }
 
+export interface PeerTrafficCohort {
+  origin_airport: string | null;
+  destination_airport: string | null;
+  origin_departures_observed: number | null;
+  destination_arrivals_observed: number | null;
+  sample_callsigns?: string[];
+  window_begin?: string | null;
+  window_end?: string | null;
+  cohort_signal: string | null;
+  source: string | null;
+}
+
+export interface EnrouteWeatherHazard {
+  hazard_type: string | null;
+  area_or_airport: string | null;
+  phenomenon: string | null;
+  issued_at?: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  summary: string | null;
+}
+
 export interface DisruptionTelemetryEvent {
   flight: FlightData;
   origin_weather: WeatherObservation | null;
@@ -81,6 +103,10 @@ export interface DisruptionTelemetryEvent {
   coverage_flags: TelemetryCoverageFlags | null;
   event_created_at: string | null;
   airline_notice_text?: string | null;
+  peer_traffic?: PeerTrafficCohort | null;
+  enroute_hazards?: EnrouteWeatherHazard[] | null;
+  mentioned_hub_airports?: string[] | null;
+  hub_weather?: WeatherObservation[] | null;
 }
 
 export interface RuleEvaluation {
@@ -94,6 +120,9 @@ export interface RuleEvaluation {
   rule_version: string | null;
   rebooking_forfeiture_warning?: string | null;
   excuse_consistency_signal?: string | null;
+  parsed_excuse_category?: string | null;
+  peer_traffic_signal?: string | null;
+  known_hazard_signal?: string | null;
 }
 
 export interface ClaimItem {

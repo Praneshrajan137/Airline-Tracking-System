@@ -1,6 +1,8 @@
 package com.airlinetracker.flightdata.client;
 
+import com.airlinetracker.contracts.EnrouteWeatherHazard;
 import com.airlinetracker.contracts.NasDelayProgram;
+import com.airlinetracker.contracts.PeerTrafficCohort;
 import com.airlinetracker.contracts.WeatherObservation;
 
 import java.time.Instant;
@@ -10,6 +12,52 @@ import java.util.Locale;
 /** Deterministic, clearly labeled open-telemetry fixtures for offline demos. */
 final class DemoTelemetryFixtures {
     private DemoTelemetryFixtures() {}
+
+    static PeerTrafficCohort peerTrafficFor(String ident, String originIcao, String destIcao) {
+        String upperIdent = ident == null ? "" : ident.toUpperCase(Locale.ROOT);
+        Instant end = Instant.now().minusSeconds(600);
+        Instant begin = end.minusSeconds(5400);
+        if ("DL400".equals(upperIdent)) {
+            return PeerTrafficCohort.builder()
+                    .originAirport(originIcao)
+                    .destinationAirport(destIcao)
+                    .originDeparturesObserved(11)
+                    .destinationArrivalsObserved(3)
+                    .sampleCallsigns(List.of("DAL102", "JBU415", "AAL88"))
+                    .windowBegin(begin)
+                    .windowEnd(end)
+                    .cohortSignal("REDUCED_TRAFFIC_OBSERVED")
+                    .source("Demo fixture (OpenSky ADS-B format)")
+                    .build();
+        }
+        return PeerTrafficCohort.builder()
+                .originAirport(originIcao)
+                .destinationAirport(destIcao)
+                .originDeparturesObserved(14)
+                .destinationArrivalsObserved(12)
+                .sampleCallsigns(List.of("UAL402", "AAL188", "JBU512", "SWA219"))
+                .windowBegin(begin)
+                .windowEnd(end)
+                .cohortSignal("NORMAL_TRAFFIC_OPERATING")
+                .source("Demo fixture (OpenSky ADS-B format)")
+                .build();
+    }
+
+    static List<EnrouteWeatherHazard> hazardsFor(String ident, String originIcao, String destIcao) {
+        String upperIdent = ident == null ? "" : ident.toUpperCase(Locale.ROOT);
+        if ("DL400".equals(upperIdent)) {
+            return List.of(EnrouteWeatherHazard.builder()
+                    .hazardType("TAF_IFR_FORECAST")
+                    .areaOrAirport(destIcao != null ? destIcao : "KJFK")
+                    .phenomenon("Low ceilings / MVFR rain forecast")
+                    .issuedAt(Instant.now().minusSeconds(8 * 3600L))
+                    .validFrom(Instant.now().minusSeconds(6 * 3600L))
+                    .validTo(Instant.now().plusSeconds(6 * 3600L))
+                    .summary("Demo TAF forecast for KJFK showing MVFR ceilings prior to scheduled departure.")
+                    .build());
+        }
+        return List.of();
+    }
 
     static WeatherObservation weatherFor(String ident, String airportCode) {
         Instant observedAt = Instant.now().minusSeconds(600);

@@ -339,5 +339,17 @@ class FlightDataServiceTest {
         DisruptionTelemetryEvent archived = service.buildTelemetryEvent(pastFlight, "Delayed due to ATC");
         assertThat(archived.getCoverageFlags().getFaaNasCoverage()).isEqualTo("US_FAA_ARCHIVED_VERIFIED");
     }
+
+    @Test
+    void extractsMentionedUpstreamHubAirportsWithoutFalsePositivesOnCommonWords() {
+        List<String> hubs = FlightDataService.extractMentionedHubAirports(
+                "Incoming aircraft delayed in DEN due to ATC; unrelated to ATL or JFK.",
+                "KATL", "KJFK");
+        assertThat(hubs).containsExactly("KDEN");
+
+        List<String> none = FlightDataService.extractMentionedHubAirports(
+                "Not weather at all; delayed for crew scheduling.", "KATL", "KJFK");
+        assertThat(none).isEmpty();
+    }
 }
 

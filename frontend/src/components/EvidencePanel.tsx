@@ -30,11 +30,29 @@ function formatExcuseLabel(signal: string | null | undefined): string | null {
       return 'Excuse Audit: Inconclusive sensor coverage for stated excuse';
     case 'EXCUSE_NON_WEATHER_CLAIM':
       return 'Excuse Audit: Airline stated carrier-operational/mechanical cause';
+    case 'EXCUSE_UPSTREAM_CORROBORATED':
+      return 'Excuse Audit: Upstream hub rotation claim corroborated by hub weather/NAS telemetry';
+    case 'EXCUSE_UPSTREAM_UNCORROBORATED':
+      return 'Excuse Audit: Mentioned upstream hub had clear aligned weather — verify tail-number rotation log';
+    case 'EXCUSE_UPSTREAM_REQUIRES_TAIL_CHECK':
+      return 'Excuse Audit: Upstream/inbound rotation claimed — requires aircraft tail-number rotation check';
     case 'EXCUSE_UNSPECIFIED_CAUSE':
       return 'Excuse Audit: Supplied notice did not specify weather/ATC vs. carrier cause';
     default:
       return null;
   }
+}
+
+function formatPeerTrafficLine(evidence: EvidenceReceipt): string | null {
+  const peer = evidence.telemetry?.peer_traffic;
+  if (!peer) return null;
+  if (peer.cohort_signal === 'OUT_OF_RANGE' || peer.cohort_signal === 'UNAVAILABLE') {
+    return `Peer Airport Traffic (${peer.source ?? 'OpenSky ADS-B'}): ${peer.cohort_signal}`;
+  }
+  const deps = peer.origin_departures_observed ?? '—';
+  const arrs = peer.destination_arrivals_observed ?? '—';
+  const samples = peer.sample_callsigns?.length ? ` (e.g., ${peer.sample_callsigns.slice(0, 3).join(', ')})` : '';
+  return `Peer Airport Traffic (${peer.cohort_signal}): ${deps} origin departures / ${arrs} destination arrivals observed in window${samples}`;
 }
 
 function weatherLine(label: string, wx: WeatherObservation | null | undefined): string {
@@ -85,8 +103,13 @@ function buildDisputePacketMarkdown(evidence: EvidenceReceipt): string {
     ...(nonCommercialNas.length > 0
       ? [`- **Background Non-Commercial NOTAMs (Excluded from commercial disruption):** ${nonCommercialNas.map((p) => `${p.airport_code}: ${p.reason}`).join('; ')}`]
       : []),
+    ...(formatPeerTrafficLine(evidence) ? [`- **${formatPeerTrafficLine(evidence)}**`] : []),
+    ...(evalData?.known_hazard_signal ? [`- **Forecast / Known-Hazard Signal (TAF/SIGMET):** \`${evalData.known_hazard_signal}\``] : []),
+    ...(evidence.telemetry?.enroute_hazards?.length
+      ? evidence.telemetry.enroute_hazards.map((h) => `- **${h.hazard_type} (${h.area_or_airport}):** ${h.summary ?? h.phenomenon}`)
+      : []),
     ...(evidence.telemetry?.airline_notice_text
-      ? [``, `## 2. Airline Disruption Notice Audit`, `- **Supplied Notice:** "${evidence.telemetry.airline_notice_text}"`, `- **Consistency Signal:** \`${evalData?.excuse_consistency_signal ?? '—'}\``]
+      ? [``, `## 2. Airline Disruption Notice Audit`, `- **Supplied Notice:** "${evidence.telemetry.airline_notice_text}"`, `- **Parsed Category:** \`${evalData?.parsed_excuse_category ?? '—'}\``, `- **Consistency Signal:** \`${evalData?.excuse_consistency_signal ?? '—'}\``]
       : []),
     ``,
     `## 3. Informational Statutory Signals (Not Legal Advice)`,
@@ -96,10 +119,15 @@ function buildDisputePacketMarkdown(evidence: EvidenceReceipt): string {
     `- **Coverage Caveat:** ${evalData?.coverage_caveat ?? '—'}`,
     `- **Disclaimer:** ${evalData?.jurisdiction_note ?? 'Informational signal only, not legal advice.'}`,
     ``,
-    `## 4. Verified Claims (${brief?.verification_status ?? 'UNKNOWN'})`,
+    `## 4. Card-Insurance & Carrier Delay Verification Letter Template`,
+    `> Credit-card benefit administrators (e.g., Chase Card Benefit Services / Virginia Surety, Amex AIG) commonly deny trip-delay claims without an official carrier delay-reason letter or reject pre-forecasted "Known Hazards". Request this exact statement from the airline:`,
+    `>`,
+    `> *"Please provide a formal Delay Verification Letter on airline letterhead confirming flight ${evidence.ident} (${flight?.origin ?? '—'} to ${flight?.destination ?? '—'}) scheduled departure ${flight?.scheduled_out ?? '—'}, actual departure/cancellation status (${flight?.status ?? '—'}), total delay duration, and the specific operational/weather/ATC cause."*`,
+    ``,
+    `## 5. Verified Claims (${brief?.verification_status ?? 'UNKNOWN'})`,
     ...(brief?.claims?.map((c) => `- **[${c.category}]** ${c.statement} _(${c.citations.join(', ')})_`) ?? ['- No structured claims available.']),
     ``,
-    `## 5. Cryptographic Provenance Envelope`,
+    `## 6. Cryptographic Provenance Envelope`,
     `- **Canonical Payload Algorithm:** ${evidence.hash_algorithm || 'SHA-256'}`,
     `- **Evidence Hash:** \`${evidence.evidence_hash}\``,
     `- **Chain Sequence / Previous Hash:** #${evidence.sequence_no ?? 1} / \`${evidence.previous_evidence_hash ?? 'GENESIS'}\``,
@@ -229,6 +257,17 @@ export default function EvidencePanel({ evidence }: EvidencePanelProps) {
               <li className="non-commercial-notam">
                 Background non-commercial NOTAMs (excluded from commercial delay corroboration):{' '}
                 {nonCommercialNas.map((p) => `${p.airport_code}: ${p.reason}`).join('; ')}
+              </li>
+            )}
+            {evidence && formatPeerTrafficLine(evidence) && (
+              <li>{formatPeerTrafficLine(evidence)}</li>
+            )}
+            {evalData?.known_hazard_signal && (
+              <li>
+                Forecast / Known-Hazard Check (TAF/SIGMET): <code>{evalData.known_hazard_signal}</code>
+                {telemetry?.enroute_hazards && telemetry.enroute_hazards.length > 0
+                  ? ` — ${telemetry.enroute_hazards[0].hazard_type} (${telemetry.enroute_hazards[0].area_or_airport})`
+                  : ''}
               </li>
             )}
           </ul>

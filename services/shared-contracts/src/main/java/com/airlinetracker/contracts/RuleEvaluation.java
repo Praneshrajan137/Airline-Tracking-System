@@ -58,4 +58,13 @@ public class RuleEvaluation implements Serializable {
 
     @JsonProperty("excuse_consistency_signal")
     private String excuseConsistencySignal;
+
+    @JsonProperty("parsed_excuse_category")
+    private String parsedExcuseCategory;
+
+    @JsonProperty("peer_traffic_signal")
+    private String peerTrafficSignal;
+
+    @JsonProperty("known_hazard_signal")
+    private String knownHazardSignal;
 }

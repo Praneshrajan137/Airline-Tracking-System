@@ -2,8 +2,10 @@ package com.airlinetracker.llmsummary.service;
 
 import com.airlinetracker.contracts.AirportCatalog;
 import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.EnrouteWeatherHazard;
 import com.airlinetracker.contracts.FlightData;
 import com.airlinetracker.contracts.NasDelayProgram;
+import com.airlinetracker.contracts.PeerTrafficCohort;
 import com.airlinetracker.contracts.RuleEvaluation;
 import com.airlinetracker.contracts.TelemetryCoverageFlags;
 import com.airlinetracker.contracts.WeatherObservation;
@@ -14,20 +16,27 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
- * Deterministic aviation disruption and statutory-signal evaluator.
- * Evaluates all 8,818 AirportCatalog routes, separates commercial FAA disruptions from standing
- * GA/VTOL NOTAMs, rejects unaligned instantaneous weather for past delays, and supplies US DOT
- * rebooking-forfeiture decision warnings.
+ * Deterministic aviation disruption and statutory-signal evaluator (v3).
+ * Evaluates all 8,818 AirportCatalog routes, respects unarchived NAS window bounds,
+ * fuses OpenSky peer-traffic cohorts & NOAA TAF/SIGMET hazards, handles negated and
+ * upstream-rotation airline excuses, and surfaces US DOT rebooking-forfeiture & EU261 2026/2202 signals.
  */
 @Component
 public class DisruptionRuleEngine {
-    public static final String RULE_VERSION = "flighttruth-rules-2.0";
+    public static final String RULE_VERSION = "flighttruth-rules-3.0";
     private static final String DISCLAIMER =
-            "Informational signal only, not legal advice. Final eligibility depends on operating carrier, ticket contract, and official airline records.";
+            "Informational signal only, not legal advice. Regulation (EU) 2026/2202 (effective Oct 23, 2027) adds a EUR 300 3-4h >3500km tier and 9-month filing window; final eligibility depends on carrier and ticket contract.";
     private static final String DOT_REBOOKING_WARNING =
             "US DOT Automatic Refund Rule: You are entitled to a prompt cash refund ONLY if your flight is cancelled or significantly delayed (3h+ domestic / 6h+ international) AND you decline alternative rebooking or travel credits. No generalized US delay cash compensation mandate exists.";
+    private static final String DOT_INTERNATIONAL_CARE_NOTE =
+            "International US Delay Note (3h-6h): Federal US DOT automatic cash refunds trigger at 6h+ for international flights (not 3h); check your carrier's voluntary DOT dashboard commitments for meals/hotels on controllable delays.";
+
+    private static final Pattern NEGATED_EXCUSE = Pattern.compile(
+            "\\b(?:not|never|no|without|unrelated to|rather than|instead of)\\s+(?:due to\\s+|caused by\\s+|from\\s+|because of\\s+)?(?:severe\\s+|inclement\\s+|bad\\s+)?(?:weather|storms?|thunderstorms?|fog|wind|snow|ice|atc|air traffic|faa|ground stops?)\\b",
+            Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> EU_UK_CARRIER_PREFIXES = Set.of(
             "BA", "BAW", "LH", "DLH", "AF", "AFR", "KL", "KLM", "FR", "RYR",
@@ -51,11 +60,17 @@ public class DisruptionRuleEngine {
                 event.getNasPrograms(),
                 event.getCoverageFlags());
 
-        String caveat = buildCoverageCaveat(corroboration, event.getCoverageFlags());
+        String parsedExcuse = parseExcuseCategory(event.getAirlineNoticeText(), event.getMentionedHubAirports());
+        String excuseSignal = evaluateExcuseConsistency(parsedExcuse, corroboration, event);
+        String peerSignal = event.getPeerTraffic() != null && event.getPeerTraffic().getCohortSignal() != null
+                ? event.getPeerTraffic().getCohortSignal()
+                : "UNAVAILABLE";
+        String knownHazardSignal = evaluateKnownHazardSignal(event.getEnrouteHazards(), flight.getScheduledOut());
+
+        String caveat = buildCoverageCaveat(corroboration, event.getCoverageFlags(), event.getPeerTraffic(), event.getEnrouteHazards());
         String eu261 = evaluateEu261(flight, arrDelay, cancelled);
         String usDot = evaluateUsDot(flight, depDelay, arrDelay, cancelled);
         String rebookingWarning = buildRebookingWarning(usDot, eu261);
-        String excuseSignal = evaluateExcuseConsistency(event.getAirlineNoticeText(), corroboration);
 
         return RuleEvaluation.builder()
                 .departureDelayMinutes(depDelay)
@@ -68,6 +83,9 @@ public class DisruptionRuleEngine {
                 .ruleVersion(RULE_VERSION)
                 .rebookingForfeitureWarning(rebookingWarning)
                 .excuseConsistencySignal(excuseSignal)
+                .parsedExcuseCategory(parsedExcuse)
+                .peerTrafficSignal(peerSignal)
+                .knownHazardSignal(knownHazardSignal)
                 .build();
     }
 
@@ -106,23 +124,38 @@ public class DisruptionRuleEngine {
         return "INCONCLUSIVE_COVERAGE";
     }
 
-    private static String buildCoverageCaveat(String corroboration, TelemetryCoverageFlags coverage) {
+    private static String buildCoverageCaveat(
+            String corroboration,
+            TelemetryCoverageFlags coverage,
+            PeerTrafficCohort peerTraffic,
+            List<EnrouteWeatherHazard> hazards) {
+        boolean hasSigmet = hazards != null && hazards.stream().anyMatch(h -> "SIGMET".equals(h.getHazardType()));
+        String peerNote = "";
+        if (peerTraffic != null && "NORMAL_TRAFFIC_OPERATING".equals(peerTraffic.getCohortSignal())) {
+            peerNote = " OpenSky ADS-B recorded normal peer operations ("
+                    + nullSafeInt(peerTraffic.getOriginDeparturesObserved()) + " origin departures / "
+                    + nullSafeInt(peerTraffic.getDestinationArrivalsObserved()) + " dest arrivals) in the same window.";
+        }
         if ("LOCAL_WX_CLEAR_NO_NAS".equals(corroboration)) {
-            return "Origin/destination terminal METAR window and commercial FAA NAS feeds show no local weather or ground program; en-route ATC flow or upstream aircraft maintenance/crew turns cannot be ruled out from terminal feeds alone.";
+            String sigmetNote = hasSigmet
+                    ? " An active en-route SIGMET intersects this flight corridor."
+                    : " No active en-route SIGMET intersected the corridor.";
+            return "Origin/destination terminal METAR window and commercial FAA NAS feeds show no local weather or ground program;" + sigmetNote + peerNote
+                    + " En-route ATC flow or upstream aircraft maintenance/crew turns cannot be ruled out from terminal feeds alone.";
         }
         if ("INCONCLUSIVE_COVERAGE".equals(corroboration)) {
             if (coverage != null && "CURRENT_ONLY_CAVEAT".equals(coverage.getTemporalAlignment())) {
-                return "Only current METAR outside the historical flight window was available; delay cause cannot be inferred as clear-weather controllable.";
+                return "Only current METAR outside the historical flight window was available; delay cause cannot be inferred as clear-weather controllable." + peerNote;
             }
             if (coverage != null && "US_FAA_PAST_UNARCHIVED".equals(coverage.getFaaNasCoverage())) {
-                return "Flight window occurred >20 minutes ago and no archived FAA NAS heartbeat covers that interval; past ATC ground stops cannot be ruled out from live feeds alone.";
+                return "Flight window occurred >20 minutes ago and no archived FAA NAS heartbeat covers that interval; past ATC ground stops cannot be ruled out from live feeds alone." + peerNote;
             }
             String faa = coverage != null ? coverage.getFaaNasCoverage() : "UNKNOWN";
             String wx = coverage != null ? coverage.getWeatherCoverage() : "UNKNOWN";
-            return "Coverage is partial (FAA NAS=" + faa + ", Weather=" + wx + "); delay cause cannot be inferred as controllable.";
+            return "Coverage is partial (FAA NAS=" + faa + ", Weather=" + wx + "); delay cause cannot be inferred as controllable." + peerNote;
         }
         if ("NAS_OR_SEVERE_WX_PRESENT".equals(corroboration)) {
-            return "Active commercial FAA NAS program or adverse terminal weather was observed in captured snapshots.";
+            return "Active commercial FAA NAS program or adverse terminal weather was observed in captured snapshots." + peerNote;
         }
         return "No active delay or cancellation exceeded the 15-minute threshold in captured records.";
     }
@@ -180,9 +213,11 @@ public class DisruptionRuleEngine {
     }
 
     private static String buildRebookingWarning(String usDot, String eu261) {
-        if ("REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY".equals(usDot)
-                || "CARE_CHECK_CONTROLLABLE".equals(usDot)) {
+        if ("REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY".equals(usDot)) {
             return DOT_REBOOKING_WARNING;
+        }
+        if ("CARE_CHECK_CONTROLLABLE".equals(usDot)) {
+            return DOT_INTERNATIONAL_CARE_NOTE;
         }
         if (eu261 != null && eu261.startsWith("ELIGIBLE_SIGNAL_")) {
             return "EU261/UK261 Signal: Rebooking does not waive statutory arrival-delay compensation unless extraordinary circumstances are proven by the carrier; preserve boarding pass and airline delay notices.";
@@ -190,28 +225,104 @@ public class DisruptionRuleEngine {
         return null;
     }
 
-    static String evaluateExcuseConsistency(String airlineNotice, String corroboration) {
+    static String parseExcuseCategory(String airlineNotice, List<String> mentionedHubs) {
         if (airlineNotice == null || airlineNotice.isBlank()) {
+            return "NONE";
+        }
+        String strippedNegations = NEGATED_EXCUSE.matcher(airlineNotice).replaceAll(" ");
+        String lower = strippedNegations.toLowerCase(Locale.ROOT);
+
+        boolean claimsUpstreamRotation = lower.contains("incoming aircraft") || lower.contains("inbound aircraft")
+                || lower.contains("inbound flight") || lower.contains("inbound plane")
+                || lower.contains("previous flight") || lower.contains("late-arriving")
+                || lower.contains("late arriving") || lower.contains("aircraft rotation")
+                || lower.contains("prior leg")
+                || (mentionedHubs != null && !mentionedHubs.isEmpty());
+        if (claimsUpstreamRotation) {
+            return "UPSTREAM_ROTATION";
+        }
+
+        boolean claimsCarrierOps = lower.contains("maintenance") || lower.contains("mechanical")
+                || lower.contains("crew") || lower.contains("technical")
+                || lower.contains("staffing") || lower.contains("scheduling");
+        boolean claimsAtc = lower.contains("air traffic") || lower.contains("atc")
+                || lower.contains("ground stop") || lower.contains("ground delay")
+                || lower.contains("faa") || lower.contains("flow control");
+        boolean claimsWeather = lower.contains("weather") || lower.contains("storm") || lower.contains("fog")
+                || lower.contains("wind") || lower.contains("snow") || lower.contains("ice")
+                || lower.contains("thunder") || lower.contains("hurricane") || lower.contains("blizzard");
+
+        if (claimsCarrierOps && !claimsWeather && !claimsAtc) {
+            return "CARRIER_OPS";
+        }
+        if (claimsAtc && !claimsWeather) {
+            return "ATC";
+        }
+        if (claimsWeather) {
+            return "WEATHER";
+        }
+        if (claimsCarrierOps) {
+            return "CARRIER_OPS";
+        }
+        return "UNSPECIFIED";
+    }
+
+    static String evaluateExcuseConsistency(String airlineNotice, String corroboration) {
+        String category = parseExcuseCategory(airlineNotice, List.of());
+        return evaluateExcuseConsistency(category, corroboration, null);
+    }
+
+    static String evaluateExcuseConsistency(
+            String parsedCategory, String corroboration, DisruptionTelemetryEvent event) {
+        if ("NONE".equals(parsedCategory)) {
             return "NO_AIRLINE_EXCUSE_SUPPLIED";
         }
-        String lower = airlineNotice.toLowerCase(Locale.ROOT);
-        boolean claimsWeatherOrAtc = lower.contains("weather") || lower.contains("storm") || lower.contains("fog")
-                || lower.contains("wind") || lower.contains("snow") || lower.contains("ice")
-                || lower.contains("thunder") || lower.contains("air traffic") || lower.contains("atc")
-                || lower.contains("ground stop") || lower.contains("faa");
-        boolean claimsCarrierOps = lower.contains("maintenance") || lower.contains("mechanical")
-                || lower.contains("crew") || lower.contains("aircraft") || lower.contains("technical");
+        if ("CARRIER_OPS".equals(parsedCategory)) {
+            return "EXCUSE_NON_WEATHER_CLAIM";
+        }
+        if ("UPSTREAM_ROTATION".equals(parsedCategory)) {
+            List<WeatherObservation> hubs = event != null ? event.getHubWeather() : null;
+            if (hubs == null || hubs.isEmpty()) {
+                return "EXCUSE_UPSTREAM_REQUIRES_TAIL_CHECK";
+            }
+            boolean hubSevere = hubs.stream().anyMatch(DisruptionRuleEngine::isSevereWeather);
+            if (hubSevere) {
+                return "EXCUSE_UPSTREAM_CORROBORATED";
+            }
+            boolean allHubsAligned = hubs.stream().allMatch(h -> isWeatherPresent(h) && Boolean.TRUE.equals(h.getWindowAligned()));
+            return allHubsAligned ? "EXCUSE_UPSTREAM_UNCORROBORATED" : "EXCUSE_UPSTREAM_REQUIRES_TAIL_CHECK";
+        }
+        if ("WEATHER".equals(parsedCategory) || "ATC".equals(parsedCategory)) {
+            boolean enrouteSigmet = "WEATHER".equals(parsedCategory) && event != null && event.getEnrouteHazards() != null
+                    && event.getEnrouteHazards().stream().anyMatch(h -> "SIGMET".equals(h.getHazardType()));
+            if ("NAS_OR_SEVERE_WX_PRESENT".equals(corroboration) || enrouteSigmet) {
+                return "EXCUSE_CORROBORATED_BY_TELEMETRY";
+            }
+            if ("LOCAL_WX_CLEAR_NO_NAS".equals(corroboration)) {
+                return "EXCUSE_UNCORROBORATED_LOCAL_CLEAR";
+            }
+            return "EXCUSE_INCONCLUSIVE_COVERAGE";
+        }
+        return "EXCUSE_UNSPECIFIED_CAUSE";
+    }
 
-        if (!claimsWeatherOrAtc) {
-            return claimsCarrierOps ? "EXCUSE_NON_WEATHER_CLAIM" : "EXCUSE_UNSPECIFIED_CAUSE";
+    private static String evaluateKnownHazardSignal(List<EnrouteWeatherHazard> hazards, Instant scheduledOut) {
+        if (hazards == null || hazards.isEmpty()) {
+            return "NO_KNOWN_FORECAST_HAZARD";
         }
-        if ("LOCAL_WX_CLEAR_NO_NAS".equals(corroboration)) {
-            return "EXCUSE_UNCORROBORATED_LOCAL_CLEAR";
+        boolean preForecasted = false;
+        boolean sigmetPresent = false;
+        for (EnrouteWeatherHazard hazard : hazards) {
+            if ("SIGMET".equals(hazard.getHazardType())) {
+                sigmetPresent = true;
+            } else if (scheduledOut != null && hazard.getIssuedAt() != null
+                    && Duration.between(hazard.getIssuedAt(), scheduledOut).toHours() >= 6) {
+                preForecasted = true;
+            }
         }
-        if ("NAS_OR_SEVERE_WX_PRESENT".equals(corroboration)) {
-            return "EXCUSE_CORROBORATED_BY_TELEMETRY";
-        }
-        return "EXCUSE_INCONCLUSIVE_COVERAGE";
+        if (preForecasted) return "FORECASTED_BEFORE_DEPARTURE";
+        if (sigmetPresent) return "ENROUTE_HAZARD_PRESENT";
+        return "SUDDEN_OR_SHORT_LEAD_FORECAST";
     }
 
     private static boolean isSevereWeather(WeatherObservation wx) {
@@ -257,5 +368,9 @@ public class DisruptionRuleEngine {
         if (a == null) return b;
         if (b == null) return a;
         return Math.max(a, b);
+    }
+
+    private static int nullSafeInt(Integer v) {
+        return v != null ? v : 0;
     }
 }

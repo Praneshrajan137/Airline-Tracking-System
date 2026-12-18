@@ -47,4 +47,16 @@ public class DisruptionTelemetryEvent implements Serializable {
 
     @JsonProperty("weather_window_history")
     private List<WeatherObservation> weatherWindowHistory;
+
+    @JsonProperty("peer_traffic")
+    private PeerTrafficCohort peerTraffic;
+
+    @JsonProperty("enroute_hazards")
+    private List<EnrouteWeatherHazard> enrouteHazards;
+
+    @JsonProperty("mentioned_hub_airports")
+    private List<String> mentionedHubAirports;
+
+    @JsonProperty("hub_weather")
+    private List<WeatherObservation> hubWeather;
 }

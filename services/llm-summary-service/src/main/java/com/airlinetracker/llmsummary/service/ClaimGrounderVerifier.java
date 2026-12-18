@@ -470,6 +470,8 @@ public class ClaimGrounderVerifier {
         ids.add("EV-RULE");
         if (event.getOriginWeather() != null) ids.add("EV-WX-ORIG");
         if (event.getDestinationWeather() != null) ids.add("EV-WX-DEST");
+        if (event.getPeerTraffic() != null) ids.add("EV-PEER");
+        if (event.getEnrouteHazards() != null && !event.getEnrouteHazards().isEmpty()) ids.add("EV-HAZ");
         return ids;
     }
 

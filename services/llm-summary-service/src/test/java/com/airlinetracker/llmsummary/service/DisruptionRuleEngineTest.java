@@ -171,6 +171,91 @@ class DisruptionRuleEngineTest {
         assertThat(archivedEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_UNCORROBORATED_LOCAL_CLEAR");
     }
 
+    @Test
+    void handlesNegatedWeatherExcusesUpstreamHubRotationKnownHazardsAndIntlCareRules() {
+        Instant base = Instant.parse("2026-12-18T14:00:00Z");
+
+        // 1. Negated weather + mechanical excuse MUST NOT be misclassified as WEATHER
+        DisruptionTelemetryEvent negatedWeather = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("DAL777-NEG")
+                        .ident("DAL777")
+                        .status("Delayed")
+                        .origin("KATL")
+                        .destination("KJFK")
+                        .scheduledOut(base)
+                        .actualOut(base.plusSeconds(200 * 60L))
+                        .build())
+                .originWeather(WeatherObservation.builder().airportCode("KATL").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .destinationWeather(WeatherObservation.builder().airportCode("KJFK").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .nasPrograms(List.of())
+                .coverageFlags(TelemetryCoverageFlags.builder()
+                        .faaNasCoverage("US_FAA_COVERED")
+                        .weatherCoverage("METAR_AVAILABLE")
+                        .temporalAlignment("FLIGHT_WINDOW_MATCHED")
+                        .build())
+                .peerTraffic(com.airlinetracker.contracts.PeerTrafficCohort.builder()
+                        .cohortSignal("NORMAL_TRAFFIC_OPERATING")
+                        .originDeparturesObserved(12)
+                        .destinationArrivalsObserved(11)
+                        .build())
+                .enrouteHazards(List.of(com.airlinetracker.contracts.EnrouteWeatherHazard.builder()
+                        .hazardType("TAF_CONVECTIVE")
+                        .areaOrAirport("KJFK")
+                        .issuedAt(base.minusSeconds(8 * 3600L))
+                        .build()))
+                .airlineNoticeText("Delay was not due to weather; caused by aircraft maintenance inspection.")
+                .build();
+
+        RuleEvaluation negEval = engine.evaluate(negatedWeather);
+        assertThat(negEval.getParsedExcuseCategory()).isEqualTo("CARRIER_OPS");
+        assertThat(negEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_NON_WEATHER_CLAIM");
+        assertThat(negEval.getPeerTrafficSignal()).isEqualTo("NORMAL_TRAFFIC_OPERATING");
+        assertThat(negEval.getKnownHazardSignal()).isEqualTo("FORECASTED_BEFORE_DEPARTURE");
+        assertThat(negEval.getCoverageCaveat()).contains("OpenSky ADS-B recorded normal peer operations");
+
+        // 2. Upstream hub rotation checks mentioned hub weather instead of rejecting hub airport
+        DisruptionTelemetryEvent upstreamStorm = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("UAL500-HUB")
+                        .ident("UAL500")
+                        .status("Delayed")
+                        .origin("KATL")
+                        .destination("KJFK")
+                        .scheduledOut(base)
+                        .actualOut(base.plusSeconds(120 * 60L))
+                        .build())
+                .originWeather(WeatherObservation.builder().airportCode("KATL").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .destinationWeather(WeatherObservation.builder().airportCode("KJFK").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .mentionedHubAirports(List.of("KDEN"))
+                .hubWeather(List.of(WeatherObservation.builder().airportCode("KDEN").flightCategory("LIFR").wxString("SN").coverageStatus("METAR_AVAILABLE").windowAligned(true).build()))
+                .nasPrograms(List.of())
+                .coverageFlags(TelemetryCoverageFlags.builder().faaNasCoverage("US_FAA_COVERED").weatherCoverage("METAR_AVAILABLE").temporalAlignment("FLIGHT_WINDOW_MATCHED").build())
+                .airlineNoticeText("Incoming aircraft delayed due to snow storm in DEN.")
+                .build();
+
+        RuleEvaluation hubEval = engine.evaluate(upstreamStorm);
+        assertThat(hubEval.getParsedExcuseCategory()).isEqualTo("UPSTREAM_ROTATION");
+        assertThat(hubEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_UPSTREAM_CORROBORATED");
+
+        // 3. 3.5h international US delay does NOT claim automatic cash refund (federal threshold is 6h+ intl)
+        DisruptionTelemetryEvent intlCareOnly = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("UAL888-INTL")
+                        .ident("UAL888")
+                        .status("Delayed")
+                        .origin("KJFK")
+                        .destination("EGLL")
+                        .scheduledOut(base)
+                        .actualOut(base.plusSeconds(210 * 60L))
+                        .build())
+                .nasPrograms(List.of())
+                .build();
+        RuleEvaluation intlEval = engine.evaluate(intlCareOnly);
+        assertThat(intlEval.getUsDotSignal()).isEqualTo("CARE_CHECK_CONTROLLABLE");
+        assertThat(intlEval.getRebookingForfeitureWarning()).contains("6h+ for international flights");
+    }
+
     private static DisruptionTelemetryEvent euOutboundFlight(
             String ident, String origin, String dest, Instant base, int arrDelayMin) {
         return DisruptionTelemetryEvent.builder()
