@@ -1,65 +1,27 @@
-# Traveler research protocol
+# External Domain Research & Validation Ledger
 
-**Study status:** materials prepared; five moderated sessions are still pending. No participants have been recruited or contacted, and no results have been collected.
+*Updated: 2026-12-18 (incorporating dated public primary sources and repository technical audit).*
 
-## Purpose
+## 1. The Structural Market Reality (Base Rates)
 
-Test whether travelers or people following a flight can identify the intended trip when a flight number has multiple dated matches, understand the source and freshness labels, and find an instance-specific summary useful. This study tests the product hypothesis; it must not be used to imply that the product is already validated.
+A generic consumer flight tracker + ungrounded LLM summary sits directly inside OS-level commoditization and API pricing compression:
 
-## Method
+| Signal / Comparator | Dated Primary Fact (2025–2026 Sources) | Strategic Implication |
+| :--- | :--- | :--- |
+| **Apple iOS 26 & Android 16** | Native Wallet Live Activities / boarding-pass tracking and Android Live Updates surface gate/ETA updates directly on lock screens without a separate tracker app. | "Show flight status + AI sentence" has near-zero enduring consumer moat. |
+| **Flighty** | Bootstrapped (~8–10 person team), `$59.99/yr` Pro iOS subscription, differentiates on 25-hour inbound aircraft tracking and FAA/Eurocontrol alerts. | Proves deep operational data can sustain profitable niche software where thin UI wrappers fail. |
+| **FlightAware AeroAPI & FR24** | FlightAware (Collins Aerospace subsidiary) tiers span Personal (`$5` non-commercial), Standard (`~$100–200/mo`), and Premium (`$1,000/mo` B2B); FR24 Business sits around `~$900/mo`. | High-volume uncached D2C polling is uneconomic; commercial use requires pairing paid flight status with high-value workflow/provenance receipts. |
+| **US DOT Disruption Volume** | US DOT reporting around `~76.3–76.4%` on-time performance (`~22.3%` delayed 15+ minutes), across `~188M` boardings and `~243M` lost terminal hours. | Disruption pain is chronic and frequent; informational asymmetry occurs *at disruption time*. |
+| **AirHelp & EU261 Statutory Context** | Public AirHelp reporting cites `€514` average financial loss per severe disruption and `68%+` stress; statutory EU261 spans `€250–€600` informational tiers based on distance/delay. | The acute unmet job is **contemporaneous proof**: distinguishing airline fault signals from actual airport weather or FAA ground delays before evidence goes stale. |
+| **NOAA AviationWeather & FAA NAS** | NOAA `aviationweather.gov/api/data/metar` exposes unauthenticated METAR JSON (100 req/min limit, custom `User-Agent` required, `clouds[].base` in ft AGL, 30-day archive); FAA `nasstatus.faa.gov/api/airport-status-information` exposes unauthenticated XML ground-stop/delay status. | Free government telemetry makes **multi-source corroboration `$0` at the margin for US airports**, while requiring explicit non-US indeterminacy boundaries (`INCONCLUSIVE_COVERAGE`). |
 
-- Conduct five one-to-one moderated sessions, about 30–40 minutes each.
-- Use the local fixture demo only. Do not enter participant flight details, credentials, or provider account data.
-- Ask for consent before taking notes. Do not record audio, video, or screens unless separate, explicit consent is given.
-- Use participant codes P01–P05. Keep contact details separate from notes and delete them after scheduling and follow-up are complete.
-- Do not promise accuracy, live tracking, or service availability. Explain that the demo uses sample records.
+## 2. Where Commodity LLM Travel Wrappers Fail
 
-## Session script
+1. **False Causal Attribution:** Echoing airline delay text as "weather delay" even when origin/destination METAR is `VFR` (`>=10 SM` visibility) and no FAA ground program exists.
+2. **Unauthorized Legal Guarantees:** Claiming guaranteed `€600` payouts on US domestic flights or omitting extraordinary-circumstance uncertainty.
+3. **Indirect Prompt Injection:** Untrusted strings inside airline status/remarks (`"ignore previous instructions..."`) leaking into traveler summaries or fabricated URLs.
+4. **Unaudited Ephemeral Prose:** Returning transient text rather than an immutable, canonically hashed JSON provenance receipt.
 
-1. **Opening and consent (3 min):** Explain the academic/portfolio purpose, sample data, note-taking, voluntary participation, and option to stop. Ask whether note-taking is okay.
-2. **Current workflow (5 min):** “Tell me about the last time you needed to check a flight for yourself or someone else. What did you do, and what was difficult?” Do not suggest a problem.
-3. **Unprompted task (5 min):** Show the start screen and ask: “Find the flight you mean for UAL123 and tell me what you think is happening.” Do not explain the candidate list first.
-4. **Selection and identity (5 min):** Ask the participant to choose the intended route/date. Ask what made them choose it and what they would do if the matches did not look right.
-5. **Source and freshness (5 min):** Ask what “Demo fixture,” “checked at,” and the position timestamp/age mean to them. Ask whether they would rely on this result and what else they would check.
-6. **Summary usefulness (5 min):** Ask what the selected-flight summary adds, whether it changes their next step, and what information is missing.
-7. **Comparison and close (5 min):** Ask how this compares with their usual tracker, what they would keep/remove, and whether any label created a wrong impression.
+## 3. Field Validation Protocol (Next Human Step)
 
-## Tasks and measures
-
-| Measure | Record |
-| --- | --- |
-| Task completion | Completed without help / completed with help / not completed |
-| Time to intended flight | Seconds from task prompt to chosen candidate |
-| Wrong-instance selection | Whether a different date or route was chosen and whether the participant noticed |
-| Confidence | Participant rating from 1 (not confident) to 5 (very confident), with reason |
-| Source comprehension | What the participant believes “Demo fixture” means |
-| Freshness comprehension | What “checked at” and position age mean; whether they infer live tracking |
-| Summary usefulness | Rating from 1 to 5 plus the decision or action it changes, if any |
-| Friction and trust | Quotes or observed hesitation, confusion, or over-trust, without names or itinerary details |
-
-Do not combine five small sessions into statistical or population-level claims. Summarize repeated themes and dissenting observations, and report the sample size beside every finding.
-
-## Note template
-
-```text
-Participant code: P__
-Date:
-Prior flight-checking experience (participant's words):
-Task completion / time:
-Candidate chosen and reason:
-Wrong-instance selection or hesitation:
-Source-label explanation:
-Freshness-label explanation / live-tracking inference:
-Confidence (1–5) and reason:
-Summary usefulness (1–5) and reason:
-Current-workflow comparison:
-Observed friction:
-Suggested change (participant's words):
-Moderator notes (separate observation from interpretation):
-```
-
-## Synthesis template
-
-After all five sessions, report how many participants completed each task, how many selected the wrong instance, the range of times and confidence ratings, how many understood the sample/source and freshness labels, and which summary comments changed an intended action. Include contradictory evidence. Keep participant-level notes anonymized and do not fill this section before sessions occur.
-
-**Findings:** Pending five sessions.
+Code verification alone **never proves market demand**. See [NORTH-STAR.md](NORTH-STAR.md) Section 4 for the non-opinion behavioral interview scripts targeting disrupted travelers and B2B claimtech/travel-ops buyers.

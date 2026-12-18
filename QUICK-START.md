@@ -1,9 +1,9 @@
 # Quick start
 
-This is an academic portfolio demo. The default profile uses local flight fixtures and does not call FlightAware or OpenAI.
+This default local configuration uses deterministic flight and telemetry fixtures and does not call paid FlightAware or OpenAI APIs.
 
-1. Install Docker Desktop with Compose.
-2. From the repository root, run:
+1. Install Docker Desktop with Compose (Linux containers).
+2. From the repository root (`airline-tracker-system`):
 
    ```powershell
    if (!(Test-Path .env)) { Copy-Item env.example .env } else { Write-Host ".env already exists; keeping it." }
@@ -12,8 +12,9 @@ This is an academic portfolio demo. The default profile uses local flight fixtur
 
 3. Wait for Compose health checks, then run `pwsh -File scripts/validate-demo.ps1`.
 4. Open [http://localhost](http://localhost).
-5. Search `UAL123` and choose one of its two flight instances; try `BA178` for the one-result path.
+5. Try these fixture paths:
+   - `UAL123`: multi-instance flight selection before queuing evidence generation.
+   - `DAL777`: 210-minute clear-sky US domestic delay (`LOCAL_WX_CLEAR_NO_NAS`), informational DOT signal, and `.json` `SHA-256` Evidence Receipt export.
+   - `BA178`: international non-US origin showing explicit `INCONCLUSIVE_COVERAGE` boundaries.
 
-The frontend, gateway, and local monitoring interfaces bind to loopback. The API is available at `http://localhost:8080`; internal service and infrastructure ports are not published. Prometheus, Grafana, and Zipkin use ports 9090, 3000, and 9411 by default.
-
-For live provider use, read the scope and credential requirements in [README.md](README.md) and current limitations in the [runbook](docs/RUNBOOK.md). Live provider behavior, costs, and traveler usefulness have not been verified.
+Frontend (`:80`), edge API (`flightdata-service :8080`), Prometheus (`:9090`), Grafana (`:3000`), and Zipkin (`:9411`) bind to loopback only. Live third-party provider behavior and traveler demand outside mocked tests require explicit live configuration and human validation.

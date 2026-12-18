@@ -5,7 +5,7 @@
 - JDK 25 and the repository Maven Wrapper.
 - Docker Desktop using the Linux container engine.
 
-The stack publishes test endpoints only to `127.0.0.1`. Its bridge network is internal and points provider calls to WireMock, so the running services have no route to live FlightAware or OpenAI APIs.
+The stack publishes test endpoints only to `127.0.0.1` and routes all provider calls to WireMock, so the running services have no route to live FlightAware or OpenAI APIs.
 
 ## Run
 
@@ -19,7 +19,7 @@ docker compose -f integration-tests/docker-compose.e2e.yml down --remove-orphans
 
 The `compose-e2e` Maven profile runs the cross-service Java suite with Failsafe. The default Surefire run excludes that suite because it requires the Compose stack.
 
-Scenarios cover candidate lookup, selection by `fa_flight_id`, cache reuse, provider not-found/error handling, and summary recovery after a mocked OpenAI rate limit. Reports are under `integration-tests/target/failsafe-reports/`.
+Scenarios cover candidate lookup, selection by `fa_flight_id`, cache reuse, provider not-found/error handling, summary recovery after a mocked OpenAI rate limit, deterministic SHA-256 `EvidenceReceipt` retrieval over `/api/v1/flight/{ident}/evidence/{faFlightId}`, and live broker `flight-data-events.DLT` routing on permanent provider failures. Reports are under `integration-tests/target/failsafe-reports/`.
 
 ## Performance overlay
 
