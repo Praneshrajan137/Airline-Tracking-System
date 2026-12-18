@@ -1,6 +1,6 @@
 package com.airlinetracker.llmsummary.client;
 
-import com.airlinetracker.llmsummary.dto.FlightData;
+import com.airlinetracker.contracts.FlightData;
 import com.airlinetracker.llmsummary.config.OpenAIRateLimitConfig;
 import com.airlinetracker.llmsummary.exception.OpenAIProviderException;
 import com.airlinetracker.llmsummary.exception.OpenAIRateLimitExceededException;

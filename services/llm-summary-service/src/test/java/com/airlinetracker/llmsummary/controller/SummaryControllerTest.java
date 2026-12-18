@@ -1,6 +1,12 @@
 package com.airlinetracker.llmsummary.controller;
 
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.EvidenceReceipt;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.GroundedBrief;
+import com.airlinetracker.contracts.RuleEvaluation;
 import com.airlinetracker.llmsummary.entity.FlightSummary;
+import com.airlinetracker.llmsummary.service.EvidenceStreamRegistry;
 import com.airlinetracker.llmsummary.service.SummaryService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -32,6 +38,9 @@ class SummaryControllerTest {
 
     @MockitoBean
     private SummaryService summaryService;
+
+    @MockitoBean
+    private EvidenceStreamRegistry streamRegistry;
 
     @Test
     @DisplayName("Should return 200 with summary when flight exists")
@@ -187,5 +196,45 @@ class SummaryControllerTest {
         mockMvc.perform(get("/api/v1/flight/UAL123/summary"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("Flight instance required"));
+    }
+
+    @Test
+    @DisplayName("Evidence endpoint returns SHA-256 receipt bound to the selected flight instance")
+    void testGetEvidenceReceipt_Success() throws Exception {
+        EvidenceReceipt receipt = EvidenceReceipt.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-20261218-1")
+                .evidenceHash("a".repeat(64))
+                .hashAlgorithm("SHA-256")
+                .telemetry(DisruptionTelemetryEvent.builder()
+                        .flight(FlightData.builder().ident("DAL777").faFlightId("DAL777-20261218-1").status("Delayed").build())
+                        .build())
+                .ruleEvaluation(RuleEvaluation.builder().corroborationStatus("LOCAL_WX_CLEAR_NO_NAS").build())
+                .brief(GroundedBrief.builder().verificationStatus("VERIFIED_ALL_CLAIMS").plainSummary("Verified.").build())
+                .build();
+        when(summaryService.getEvidenceReceiptByFaFlightId("DAL777-20261218-1"))
+                .thenReturn(Optional.of(receipt));
+
+        mockMvc.perform(get("/api/v1/flight/DAL777/evidence/DAL777-20261218-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.evidence_hash").value("a".repeat(64)))
+                .andExpect(jsonPath("$.hash_algorithm").value("SHA-256"))
+                .andExpect(jsonPath("$.rule_evaluation.corroboration_status").value("LOCAL_WX_CLEAR_NO_NAS"))
+                .andExpect(jsonPath("$.brief.verification_status").value("VERIFIED_ALL_CLAIMS"));
+    }
+
+    @Test
+    @DisplayName("Evidence endpoint rejects mismatched ident")
+    void testGetEvidenceReceipt_MismatchedIdent() throws Exception {
+        EvidenceReceipt receipt = EvidenceReceipt.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-20261218-1")
+                .build();
+        when(summaryService.getEvidenceReceiptByFaFlightId("DAL777-20261218-1"))
+                .thenReturn(Optional.of(receipt));
+
+        mockMvc.perform(get("/api/v1/flight/UAL123/evidence/DAL777-20261218-1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("Evidence not ready"));
     }
 }

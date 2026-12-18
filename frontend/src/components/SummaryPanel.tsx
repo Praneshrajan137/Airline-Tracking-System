@@ -1,4 +1,4 @@
-import { FlightSummary } from '../types';
+import { EvidenceReceipt, FlightSummary } from '../types';
 import './SummaryPanel.css';
 
 interface SummaryPanelProps {
@@ -6,9 +6,21 @@ interface SummaryPanelProps {
   faFlightId: string;
   dataSource: string | null;
   summary: FlightSummary | null;
+  evidence?: EvidenceReceipt | null;
   loading: boolean;
   error: { error: string; message: string } | null;
   onRefetch: () => void;
+}
+
+function verificationBadgeLabel(summary: FlightSummary | null, evidence?: EvidenceReceipt | null): string | null {
+  const brief = evidence?.brief;
+  if (brief) {
+    return `${brief.verified_claim_count}/${brief.total_claim_count} claims grounded · ${brief.verification_status}`;
+  }
+  if (summary?.verification_status) {
+    return summary.verification_status;
+  }
+  return null;
 }
 
 export default function SummaryPanel({
@@ -16,17 +28,24 @@ export default function SummaryPanel({
   faFlightId,
   dataSource,
   summary,
+  evidence,
   loading,
   error,
   onRefetch,
 }: SummaryPanelProps) {
   if (!ident) return null;
 
+  const badge = verificationBadgeLabel(summary, evidence);
+  const claims = evidence?.brief?.claims ?? [];
+
   return (
     <div className="summary-panel">
       <div className="summary-header">
-        <h3 className="summary-title">{dataSource === 'Demo fixture' ? 'Flight summary · demo' : 'AI flight summary'}</h3>
-        {loading && <span className="loading-indicator" role="status">Preparing…</span>}
+        <div className="summary-title-group">
+          <h3 className="summary-title">{dataSource === 'Demo fixture' ? 'Flight summary · demo' : 'Verified disruption brief'}</h3>
+          {badge && <span className="verification-badge">{badge}</span>}
+        </div>
+        {loading && <span className="loading-indicator" role="status">Checking & verifying…</span>}
       </div>
 
       {error && (
@@ -42,6 +61,17 @@ export default function SummaryPanel({
       {summary && (
         <div className="summary-content">
           <p className="summary-text">{summary.summary_text}</p>
+          {claims.length > 0 && (
+            <ul className="claim-list" aria-label="Evidence-backed claims">
+              {claims.map((claim, idx) => (
+                <li key={idx} className="claim-item">
+                  <span className="claim-category">{claim.category}</span>
+                  <span>{claim.statement}</span>
+                  <span className="claim-citations">[{claim.citations.join(', ')}]</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="summary-meta">
             Generated {new Date(summary.generated_at).toLocaleString()} (your device time)
           </p>
@@ -53,9 +83,9 @@ export default function SummaryPanel({
 
       {loading && !summary && !error && (
         <div className="summary-empty">
-          <p>Waiting for this flight’s summary…</p>
+          <p>Waiting for this flight’s verified evidence brief…</p>
           <p className="summary-hint">
-            The summary is linked to the selected flight instance. We’ll check for it for about 20 seconds.
+            The brief and SHA-256 evidence snapshot are linked to the selected flight instance.
           </p>
         </div>
       )}

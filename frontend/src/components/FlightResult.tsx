@@ -167,6 +167,9 @@ export default function FlightResult({ flight }: FlightResultProps) {
 
       <p className="flight-provenance">
         Source: <strong>{flight.data_source || 'FlightAware AeroAPI'}</strong>
+        {flight.cache_status === 'CACHE_STALE_FALLBACK' && (
+          <> · <strong>Stale cached fallback</strong> (upstream provider temporarily unavailable)</>
+        )}
         {flight.checked_at && <> · Checked {new Date(flight.checked_at).toLocaleString()} (your device time)</>}
         {' '}· Airport timezones are used when the source provides them; otherwise device local time is labeled.
       </p>

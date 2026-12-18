@@ -15,26 +15,16 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
 
-# Server Configuration (merged - removed duplicate)
 server:
-  port: ${SERVER_PORT:8081}
+  port: ${SERVER_PORT:8080}
   error:
     include-message: never
     include-stacktrace: never
     include-exception: false
 
-# Eureka Configuration
-eureka:
-  client:
-    service-url:
-      defaultZone: ${EUREKA_DEFAULT_ZONE:http://service-registry:8761/eureka/}
-    fetch-registry: true
-    register-with-eureka: true
-  instance:
-    prefer-ip-address: false
-    hostname: ${EUREKA_INSTANCE_HOSTNAME:flightdata-service}
-    lease-renewal-interval-in-seconds: 30
-    lease-expiration-duration-in-seconds: 90
+summary:
+  service:
+    base-url: ${SUMMARY_SERVICE_BASE_URL:http://llm-summary-service:8082}
 
 # FlightAware API Configuration
 flightaware:

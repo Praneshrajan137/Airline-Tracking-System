@@ -1,8 +1,12 @@
 package com.airlinetracker.llmsummary.service;
 
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.GroundedBrief;
 import com.airlinetracker.llmsummary.client.OpenAIClient;
-import com.airlinetracker.llmsummary.dto.FlightData;
+import com.airlinetracker.llmsummary.entity.EvidenceSnapshot;
 import com.airlinetracker.llmsummary.entity.FlightSummary;
+import com.airlinetracker.llmsummary.repository.EvidenceSnapshotRepository;
 import com.airlinetracker.llmsummary.repository.FlightSummaryRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -37,13 +41,13 @@ class SummaryServiceTest {
     @Mock
     private FlightSummaryRepository repository;
 
-    @InjectMocks
     private SummaryService summaryService;
 
     private FlightData testFlightData;
 
     @BeforeEach
     void setUp() {
+        summaryService = new SummaryService(openAIClient, repository);
         testFlightData = FlightData.builder()
                 .ident("UAL123")
                 .faFlightId("UAL123-1234567890-1-0")
@@ -235,5 +239,40 @@ class SummaryServiceTest {
 
         // Then: Verify correct fa_flight_id was queried
         verify(repository, times(1)).findByFaFlightId("UAL123-1234567890-1-0");
+    }
+
+    @Test
+    @DisplayName("Should evaluate rules, hash SHA-256 evidence, persist snapshot, and notify SSE")
+    void testProcessTelemetryEvent_PersistsImmutableEvidenceSnapshot() {
+        EvidenceSnapshotRepository evidenceRepo = mock(EvidenceSnapshotRepository.class);
+        EvidenceStreamRegistry streamRegistry = new EvidenceStreamRegistry();
+        SummaryService ledgerService = new SummaryService(
+                openAIClient, repository, evidenceRepo,
+                new DisruptionRuleEngine(), new CanonicalJsonHasher(), streamRegistry);
+
+        when(repository.findByFaFlightId("UAL123-1234567890-1-0")).thenReturn(Optional.empty());
+        when(evidenceRepo.findByFaFlightId("UAL123-1234567890-1-0")).thenReturn(Optional.empty());
+        when(repository.saveAndFlush(any(FlightSummary.class))).thenAnswer(inv -> {
+            FlightSummary s = inv.getArgument(0);
+            s.setGeneratedAt(Instant.parse("2026-12-18T10:05:00Z"));
+            return s;
+        });
+        when(evidenceRepo.saveAndFlush(any(EvidenceSnapshot.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAIClient.generateGroundedBrief(any(), any())).thenReturn(GroundedBrief.builder()
+                .headline("UAL123 En-Route")
+                .plainSummary("UAL123 is en route.")
+                .verificationStatus("VERIFIED_ALL_CLAIMS")
+                .build());
+
+        testFlightData.setCheckedAt(Instant.parse("2026-12-18T10:04:00Z"));
+        ledgerService.processTelemetryEvent(DisruptionTelemetryEvent.builder().flight(testFlightData).build());
+
+        ArgumentCaptor<EvidenceSnapshot> captor = ArgumentCaptor.forClass(EvidenceSnapshot.class);
+        verify(evidenceRepo).saveAndFlush(captor.capture());
+        EvidenceSnapshot saved = captor.getValue();
+        assertThat(saved.getEvidenceHash()).hasSize(64);
+        assertThat(saved.getHashAlgorithm()).isEqualTo("SHA-256");
+        assertThat(saved.getVerificationStatus()).isEqualTo("VERIFIED_ALL_CLAIMS");
+        assertThat(CanonicalJsonHasher.sha256Hex(saved.getCanonicalPayloadJson())).isEqualTo(saved.getEvidenceHash());
     }
 }

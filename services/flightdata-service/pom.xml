@@ -19,6 +19,13 @@
     <description>Flight Data Service with FlightAware API integration, Redis caching, and Kafka event publishing</description>
 
     <dependencies>
+        <!-- Shared Contracts -->
+        <dependency>
+            <groupId>com.airlinetracker</groupId>
+            <artifactId>shared-contracts</artifactId>
+            <version>1.0.0</version>
+        </dependency>
+
         <!-- Spring Boot Web (for REST API) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -54,10 +61,10 @@
             <artifactId>spring-boot-starter-kafka</artifactId>
         </dependency>
 
-        <!-- Spring Cloud Netflix Eureka Client -->
+        <!-- Spring Security for explicit guest and protected edge route rules -->
         <dependency>
-            <groupId>org.springframework.cloud</groupId>
-            <artifactId>spring-cloud-starter-netflix-eureka-client</artifactId>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
 
         <!-- Spring Boot Actuator -->
@@ -100,6 +107,11 @@
         </dependency>
 
         <!-- Spring Boot Test -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

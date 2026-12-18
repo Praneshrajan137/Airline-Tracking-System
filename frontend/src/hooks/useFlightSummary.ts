@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { FlightSummary, ApiError } from '../types';
+import { EvidenceReceipt, FlightSummary, ApiError } from '../types';
 import { fetchJsonWithTimeout, RequestTimeoutError } from '../api';
 
 const API_BASE = '/api/v1';
@@ -9,6 +9,7 @@ const POLL_INTERVAL_MS = 2500;
 
 export function useFlightSummary(ident: string | null, faFlightId: string | null) {
   const [summary, setSummary] = useState<FlightSummary | null>(null);
+  const [evidence, setEvidence] = useState<EvidenceReceipt | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [retryRequest, setRetryRequest] = useState<{ faFlightId: string; sequence: number } | null>(null);
@@ -17,6 +18,7 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
   useEffect(() => {
     if (!ident || !faFlightId) {
       setSummary(null);
+      setEvidence(null);
       setError(null);
       setLoading(false);
       return;
@@ -25,14 +27,18 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
     let cancelled = false;
     const requestController = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let eventSource: EventSource | undefined;
     const deadline = Date.now() + MAX_WAIT_MS;
     let summaryRequested = false;
     let requestRejected = false;
     setSummary(null);
+    setEvidence(null);
     setError(null);
     setLoading(true);
 
     const summaryUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/summary/${encodeURIComponent(faFlightId)}`;
+    const evidenceUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/evidence/${encodeURIComponent(faFlightId)}`;
+    const streamUrl = `${evidenceUrl}/stream`;
     const retryUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/instance/${encodeURIComponent(faFlightId)}/summary/retry`;
 
     const remainingTime = () => Math.max(0, deadline - Date.now());
@@ -45,6 +51,67 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
         error: title,
         message: `The summary service returned HTTP ${response.status}.`,
       };
+    };
+
+    const closeStream = () => {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = undefined;
+      }
+    };
+
+    const loadEvidenceOpportunistically = async () => {
+      try {
+        const { response, data } = await fetchJsonWithTimeout<EvidenceReceipt>(
+          evidenceUrl,
+          { signal: requestController.signal },
+          Math.min(REQUEST_TIMEOUT_MS, Math.max(2000, remainingTime())),
+        );
+        if (!cancelled && response.ok && data && typeof data.evidence_hash === 'string') {
+          setEvidence(data);
+        }
+      } catch {
+        // Optional enrichment; minimal summary mocks may only expose /summary/{faFlightId}
+      }
+    };
+
+    const applyReceiptFromStream = (receipt: EvidenceReceipt) => {
+      if (cancelled || receipt.fa_flight_id !== faFlightId) return;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      closeStream();
+      setEvidence(receipt);
+      setSummary({
+        ident: receipt.ident,
+        fa_flight_id: receipt.fa_flight_id,
+        summary_text: receipt.brief?.plain_summary ?? '',
+        generated_at: receipt.generated_at ?? new Date().toISOString(),
+        evidence_hash: receipt.evidence_hash,
+        verification_status: receipt.brief?.verification_status ?? null,
+      });
+      setLoading(false);
+    };
+
+    const openEvidenceStream = () => {
+      if (typeof EventSource !== 'function' || eventSource) return;
+      try {
+        eventSource = new EventSource(streamUrl);
+        eventSource.addEventListener('evidence', (event) => {
+          try {
+            const parsed = JSON.parse((event as MessageEvent).data) as EvidenceReceipt;
+            applyReceiptFromStream(parsed);
+          } catch {
+            // Ignore malformed SSE payload; polling fallback remains active
+          }
+        });
+        eventSource.onerror = () => {
+          closeStream();
+        };
+      } catch {
+        closeStream();
+      }
     };
 
     const requestSummary = async () => {
@@ -62,9 +129,11 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
         return;
       }
       summaryRequested = true;
+      openEvidenceStream();
     };
 
     const finishAtDeadline = () => {
+      closeStream();
       setError({
         error: 'Summary still unavailable',
         message: 'No summary appeared within about 20 seconds. You can retry this selected flight.',
@@ -104,6 +173,7 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
           return;
         }
         if (!response.ok) {
+          closeStream();
           setError(readError(response, data, 'Summary unavailable'));
           return;
         }
@@ -112,6 +182,7 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
         if (cancelled) return;
         if (!result || typeof result.fa_flight_id !== 'string' || typeof result.ident !== 'string'
           || typeof result.summary_text !== 'string') {
+          closeStream();
           setError({
             error: 'Invalid summary response',
             message: 'The summary service returned incomplete data. Please retry this flight.',
@@ -119,15 +190,19 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
           return;
         }
         if (result.fa_flight_id !== faFlightId || result.ident?.toUpperCase() !== ident.toUpperCase()) {
+          closeStream();
           setError({
             error: 'Summary does not match this flight',
             message: 'The returned summary was not for the selected flight instance. Please retry.',
           });
           return;
         }
+        closeStream();
         setSummary(result);
+        void loadEvidenceOpportunistically();
       } catch (requestError) {
         if (!cancelled) {
+          closeStream();
           setError({
             error: requestError instanceof RequestTimeoutError ? 'Summary request timed out' : 'Connection interrupted',
             message: requestError instanceof RequestTimeoutError
@@ -167,6 +242,7 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
     void start();
     return () => {
       cancelled = true;
+      closeStream();
       requestController.abort();
       if (timer !== undefined) clearTimeout(timer);
     };
@@ -177,5 +253,5 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
       setRetryRequest({ faFlightId, sequence: ++retrySequence.current });
     }
   }, [faFlightId]);
-  return { summary, loading, error, refetch };
+  return { summary, evidence, loading, error, refetch };
 }

@@ -8,8 +8,7 @@ import java.time.Duration;
 import java.util.Map;
 
 /**
- * Utility class for health check operations
- * Phase 5: E2E Integration Testing
+ * Utility class for health check operations across the 2-service FlightTruth stack.
  */
 @Slf4j
 public class HealthCheckUtil {
@@ -18,13 +17,6 @@ public class HealthCheckUtil {
     private static final int MAX_RETRIES = 30;
     private static final Duration RETRY_INTERVAL = Duration.ofSeconds(2);
 
-    /**
-     * Wait for a service to be healthy by polling its health endpoint
-     *
-     * @param serviceName Service name for logging
-     * @param healthUrl   Health check URL (e.g., http://localhost:8761/actuator/health)
-     * @return true if service is healthy, false if max retries exceeded
-     */
     public static boolean waitForHealthy(String serviceName, String healthUrl) {
         log.info("Waiting for {} to be healthy at {}", serviceName, healthUrl);
 
@@ -59,32 +51,19 @@ public class HealthCheckUtil {
         return false;
     }
 
-    /**
-     * Wait for all microservices to be healthy
-     *
-     * @param apiGatewayUrl API Gateway base URL
-     * @return true if all services are healthy
-     */
-    public static boolean waitForAllServices(String apiGatewayUrl, String eurekaHealthUrl,
-                                             String flightDataHealthUrl, String summaryHealthUrl) {
+    public static boolean waitForAllServices(String edgeHealthUrl, String summaryHealthUrl) {
         log.info("Starting health checks for all services...");
 
         boolean allHealthy = true;
-
-        // Check in dependency order
-        allHealthy &= waitForHealthy("Eureka", eurekaHealthUrl);
-        allHealthy &= waitForHealthy("API Gateway", apiGatewayUrl + "/actuator/health");
-        allHealthy &= waitForHealthy("FlightData Service", flightDataHealthUrl);
-        allHealthy &= waitForHealthy("LLM Summary Service", summaryHealthUrl);
+        allHealthy &= waitForHealthy("FlightData Edge Service", edgeHealthUrl);
+        allHealthy &= waitForHealthy("Provenance Verifier Service", summaryHealthUrl);
 
         if (allHealthy) {
-            log.info("✅ All services are healthy and ready for testing");
+            log.info("All services are healthy and ready for testing");
         } else {
-            log.error("❌ Some services failed health checks");
+            log.error("Some services failed health checks");
         }
 
         return allHealthy;
     }
 }
-
-

@@ -1,6 +1,7 @@
 package com.airlinetracker.flightdata.controller;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.flightdata.config.EdgeSecurityConfig;
 import com.airlinetracker.flightdata.service.FlightDataService;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -10,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -23,7 +25,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(FlightController.class)
-@Import(FlightControllerTest.CacheTestConfiguration.class)
+@Import({FlightControllerTest.CacheTestConfiguration.class, EdgeSecurityConfig.class})
+@TestPropertySource(properties = "edge.rate-limit.enabled=false")
 class FlightControllerTest {
     @Autowired
     private MockMvc mockMvc;

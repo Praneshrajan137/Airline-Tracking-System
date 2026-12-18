@@ -1,6 +1,6 @@
 package com.airlinetracker.flightdata.config;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,28 +14,15 @@ import org.springframework.kafka.support.serializer.JsonSerializer;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * Kafka Producer Configuration
- * 
- * Source: PRD FR-4 - Microservices Architecture (Event-Driven)
- * 
- * Configuration:
- * - Topic: flight-data-events
- * - Key: String (fa_flight_id)
- * - Value: FlightData (JSON)
- * - Serializer: JsonSerializer
- */
+/** Kafka producer emitting canonical DisruptionTelemetryEvent records keyed by fa_flight_id. */
 @Configuration
 public class KafkaProducerConfig {
 
     @Value("${spring.kafka.bootstrap-servers:localhost:9092}")
     private String bootstrapServers;
 
-    /**
-     * Producer factory for FlightData messages
-     */
     @Bean
-    public ProducerFactory<String, FlightData> producerFactory() {
+    public ProducerFactory<String, DisruptionTelemetryEvent> producerFactory() {
         Map<String, Object> configProps = new HashMap<>();
         configProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         configProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
@@ -47,12 +34,8 @@ public class KafkaProducerConfig {
         return new DefaultKafkaProducerFactory<>(configProps);
     }
 
-    /**
-     * Kafka template for sending FlightData messages
-     */
     @Bean
-    public KafkaTemplate<String, FlightData> kafkaTemplate() {
+    public KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate() {
         return new KafkaTemplate<>(producerFactory());
     }
 }
-

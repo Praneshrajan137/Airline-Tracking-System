@@ -1,7 +1,7 @@
 package com.airlinetracker.e2e;
 
-import com.airlinetracker.e2e.dto.FlightDataResponse;
-import com.airlinetracker.e2e.dto.FlightSummaryResponse;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.FlightSummaryResponse;
 import com.airlinetracker.e2e.util.HealthCheckUtil;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import lombok.extern.slf4j.Slf4j;
@@ -50,9 +50,8 @@ import static org.awaitility.Awaitility.await;
 @DisplayName("E2E Flight Tracking Integration Test Suite")
 class E2EFlightTrackingIntegrationTest {
 
-    private static final String API_GATEWAY_BASE_URL = setting("E2E_API_GATEWAY_URL", "http://localhost:8080");
-    private static final String EUREKA_HEALTH_URL = setting("E2E_EUREKA_HEALTH_URL", "http://localhost:8761/actuator/health");
-    private static final String FLIGHTDATA_HEALTH_URL = setting("E2E_FLIGHTDATA_HEALTH_URL", "http://localhost:8081/actuator/health");
+    private static final String EDGE_BASE_URL = setting("E2E_EDGE_URL", setting("E2E_API_GATEWAY_URL", "http://localhost:8080"));
+    private static final String EDGE_HEALTH_URL = setting("E2E_FLIGHTDATA_HEALTH_URL", EDGE_BASE_URL + "/actuator/health");
     private static final String SUMMARY_HEALTH_URL = setting("E2E_SUMMARY_HEALTH_URL", "http://localhost:8082/actuator/health");
     private static final String WIREMOCK_HOST = setting("E2E_WIREMOCK_HOST", "localhost");
     private static final int WIREMOCK_PORT = Integer.parseInt(setting("E2E_WIREMOCK_PORT", "8089"));
@@ -80,8 +79,7 @@ class E2EFlightTrackingIntegrationTest {
 
         // Wait for all services to be healthy
         log.info("Waiting for all services to become healthy...");
-        boolean allHealthy = HealthCheckUtil.waitForAllServices(
-                API_GATEWAY_BASE_URL, EUREKA_HEALTH_URL, FLIGHTDATA_HEALTH_URL, SUMMARY_HEALTH_URL);
+        boolean allHealthy = HealthCheckUtil.waitForAllServices(EDGE_HEALTH_URL, SUMMARY_HEALTH_URL);
 
         if (!allHealthy) {
             throw new RuntimeException("❌ Not all services became healthy - cannot proceed with tests");
@@ -148,11 +146,11 @@ class E2EFlightTrackingIntegrationTest {
 
         // ACT - Step 1: Request flight data via API Gateway
         log.info("🚀 Step 1: Requesting flight data via API Gateway...");
-        FlightDataResponse candidate = findSingleCandidate(testIdent);
+        FlightData candidate = findSingleCandidate(testIdent);
         assertThat(candidate.getFaFlightId()).isEqualTo(faFlightId);
-        ResponseEntity<FlightDataResponse> flightDataResponse = restTemplate.getForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent + "/instance/" + faFlightId,
-                FlightDataResponse.class
+        ResponseEntity<FlightData> flightDataResponse = restTemplate.getForEntity(
+                EDGE_BASE_URL + "/api/v1/flight/" + testIdent + "/instance/" + faFlightId,
+                FlightData.class
         );
 
         // ASSERT - Step 1: Verify flight data returned
@@ -179,7 +177,7 @@ class E2EFlightTrackingIntegrationTest {
                 .untilAsserted(() -> {
                     try {
                         ResponseEntity<FlightSummaryResponse> summaryResponse = restTemplate.getForEntity(
-                                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent + "/summary/" + faFlightId,
+                                EDGE_BASE_URL + "/api/v1/flight/" + testIdent + "/summary/" + faFlightId,
                                 FlightSummaryResponse.class
                         );
 
@@ -201,7 +199,7 @@ class E2EFlightTrackingIntegrationTest {
         // ACT - Step 4: Request summary via API Gateway (second time for cache verification)
         log.info("🚀 Step 4: Requesting summary again to verify it's cached...");
         ResponseEntity<FlightSummaryResponse> summaryResponse = restTemplate.getForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent + "/summary/" + faFlightId,
+                EDGE_BASE_URL + "/api/v1/flight/" + testIdent + "/summary/" + faFlightId,
                 FlightSummaryResponse.class
         );
 
@@ -216,9 +214,9 @@ class E2EFlightTrackingIntegrationTest {
         // VERIFY PERFORMANCE: Second request to flight data should be faster (from Redis cache)
         log.info("⏱️  Step 5: Performance check - Cache hit test...");
         long startTime = System.currentTimeMillis();
-        ResponseEntity<FlightDataResponse> cachedResponse = restTemplate.getForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent + "/instance/" + faFlightId,
-                FlightDataResponse.class
+        ResponseEntity<FlightData> cachedResponse = restTemplate.getForEntity(
+                EDGE_BASE_URL + "/api/v1/flight/" + testIdent + "/instance/" + faFlightId,
+                FlightData.class
         );
         long duration = System.currentTimeMillis() - startTime;
 
@@ -262,9 +260,9 @@ class E2EFlightTrackingIntegrationTest {
         // ACT - First request (cache miss)
         log.info("🚀 Making first request (cache miss)...");
         long firstRequestStart = System.currentTimeMillis();
-        ResponseEntity<FlightDataResponse> firstResponse = restTemplate.getForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent,
-                FlightDataResponse.class
+        ResponseEntity<FlightData> firstResponse = restTemplate.getForEntity(
+                EDGE_BASE_URL + "/api/v1/flight/" + testIdent,
+                FlightData.class
         );
         long firstRequestDuration = System.currentTimeMillis() - firstRequestStart;
 
@@ -278,9 +276,9 @@ class E2EFlightTrackingIntegrationTest {
         // ACT - Second request (cache hit)
         log.info("🚀 Making second request (cache hit)...");
         long secondRequestStart = System.currentTimeMillis();
-        ResponseEntity<FlightDataResponse> secondResponse = restTemplate.getForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent,
-                FlightDataResponse.class
+        ResponseEntity<FlightData> secondResponse = restTemplate.getForEntity(
+                EDGE_BASE_URL + "/api/v1/flight/" + testIdent,
+                FlightData.class
         );
         long secondRequestDuration = System.currentTimeMillis() - secondRequestStart;
 
@@ -335,8 +333,8 @@ class E2EFlightTrackingIntegrationTest {
 
         assertThatThrownBy(() ->
                 restTemplate.getForEntity(
-                        API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent,
-                        FlightDataResponse.class
+                        EDGE_BASE_URL + "/api/v1/flight/" + testIdent,
+                        FlightData.class
                 )
         )
                 .isInstanceOfAny(HttpClientErrorException.NotFound.class, HttpClientErrorException.class)
@@ -380,8 +378,8 @@ class E2EFlightTrackingIntegrationTest {
 
         assertThatThrownBy(() ->
                 restTemplate.getForEntity(
-                        API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent,
-                        FlightDataResponse.class
+                        EDGE_BASE_URL + "/api/v1/flight/" + testIdent,
+                        FlightData.class
                 )
         )
                 .isInstanceOfAny(HttpServerErrorException.class, RestClientException.class)
@@ -447,12 +445,12 @@ class E2EFlightTrackingIntegrationTest {
         log.info("✅ OpenAI API mocked (rate limit → success)");
 
         // ACT - Trigger the flow
-        FlightDataResponse candidate = findSingleCandidate(testIdent);
+        FlightData candidate = findSingleCandidate(testIdent);
         assertThat(candidate.getFaFlightId()).isEqualTo(faFlightId);
         log.info("🚀 Requesting flight data (will trigger async LLM processing)...");
-        ResponseEntity<FlightDataResponse> flightDataResponse = restTemplate.getForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent,
-                FlightDataResponse.class
+        ResponseEntity<FlightData> flightDataResponse = restTemplate.getForEntity(
+                EDGE_BASE_URL + "/api/v1/flight/" + testIdent,
+                FlightData.class
         );
 
         // ASSERT - Flight data retrieved
@@ -471,7 +469,7 @@ class E2EFlightTrackingIntegrationTest {
                 .untilAsserted(() -> {
                     try {
                         ResponseEntity<FlightSummaryResponse> summaryResponse = restTemplate.getForEntity(
-                                API_GATEWAY_BASE_URL + "/api/v1/flight/" + testIdent + "/summary/" + faFlightId,
+                                EDGE_BASE_URL + "/api/v1/flight/" + testIdent + "/summary/" + faFlightId,
                                 FlightSummaryResponse.class
                         );
 
@@ -501,12 +499,182 @@ class E2EFlightTrackingIntegrationTest {
     // HELPER METHODS
     // ===========================================
 
-    private FlightDataResponse findSingleCandidate(String ident) {
-        ResponseEntity<List<FlightDataResponse>> response = restTemplate.exchange(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + ident + "/candidates",
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.Order(6)
+    void persistsAndServesSha256EvidenceReceiptAcrossProxy() {
+        var flightStub = com.github.tomakehurst.wiremock.client.WireMock.stubFor(
+                com.github.tomakehurst.wiremock.client.WireMock.get(
+                                com.github.tomakehurst.wiremock.client.WireMock.urlMatching(".*/flights/EVD601"))
+                        .atPriority(1)
+                        .willReturn(com.github.tomakehurst.wiremock.client.WireMock.okJson("""
+                                {
+                                  "flights": [
+                                    {
+                                      "ident": "EVD601",
+                                      "fa_flight_id": "EVD601-2026",
+                                      "operator": "DAL",
+                                      "status": "Delayed",
+                                      "departure_delay": 12600,
+                                      "arrival_delay": 12600,
+                                      "origin": {
+                                        "code": "JFK",
+                                        "code_icao": "KJFK",
+                                        "city": "New York",
+                                        "name": "John F Kennedy Intl",
+                                        "timezone": "America/New_York"
+                                      },
+                                      "destination": {
+                                        "code": "LAX",
+                                        "code_icao": "KLAX",
+                                        "city": "Los Angeles",
+                                        "name": "Los Angeles Intl",
+                                        "timezone": "America/Los_Angeles"
+                                      },
+                                      "scheduled_out": "2026-12-18T12:00:00Z",
+                                      "estimated_out": "2026-12-18T15:30:00Z"
+                                    }
+                                  ]
+                                }
+                                """)));
+        var openAiStub = com.github.tomakehurst.wiremock.client.WireMock.stubFor(
+                com.github.tomakehurst.wiremock.client.WireMock.post(
+                                com.github.tomakehurst.wiremock.client.WireMock.urlMatching(".*/chat/completions"))
+                        .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("EVD601"))
+                        .atPriority(1)
+                        .willReturn(com.github.tomakehurst.wiremock.client.WireMock.okJson("""
+                                {
+                                  "id": "chatcmpl-evd601",
+                                  "choices": [
+                                    {
+                                      "message": {
+                                        "role": "assistant",
+                                        "content": "{\\"headline\\":\\"EVD601 delayed 210 min (JFK to LAX)\\",\\"claims\\":[{\\"statement\\":\\"EVD601 departed JFK 210 minutes late.\\",\\"category\\":\\"STATUS\\",\\"citations\\":[\\"EV-FLT\\"]},{\\"statement\\":\\"Disruption rule engine recorded EV-RULE status.\\",\\"category\\":\\"RIGHTS\\",\\"citations\\":[\\"EV-RULE\\"]}],\\"plain_summary\\":\\"EVD601 from JFK to LAX is delayed 210 minutes.\\"}"
+                                      }
+                                    }
+                                  ]
+                                }
+                                """)));
+        try {
+            FlightData candidate = findSingleCandidate("EVD601");
+            assertThat(candidate.getFaFlightId()).isEqualTo("EVD601-2026");
+
+            queueSelectedSummary("EVD601", candidate.getFaFlightId());
+
+            org.awaitility.Awaitility.await()
+                    .atMost(java.time.Duration.ofSeconds(30))
+                    .pollInterval(java.time.Duration.ofMillis(500))
+                    .untilAsserted(() -> {
+                        ResponseEntity<com.airlinetracker.contracts.EvidenceReceipt> first = restTemplate.getForEntity(
+                                EDGE_BASE_URL + "/api/v1/flight/EVD601/evidence/" + candidate.getFaFlightId(),
+                                com.airlinetracker.contracts.EvidenceReceipt.class);
+                        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+                        com.airlinetracker.contracts.EvidenceReceipt receipt = first.getBody();
+                        assertThat(receipt).isNotNull();
+                        assertThat(receipt.getHashAlgorithm()).isEqualTo("SHA-256");
+                        assertThat(receipt.getEvidenceHash()).matches("^[0-9a-f]{64}$");
+                        assertThat(receipt.getRuleEvaluation()).isNotNull();
+                        assertThat(receipt.getBrief()).isNotNull();
+
+                        ResponseEntity<com.airlinetracker.contracts.EvidenceReceipt> second = restTemplate.getForEntity(
+                                EDGE_BASE_URL + "/api/v1/flight/EVD601/evidence/" + candidate.getFaFlightId(),
+                                com.airlinetracker.contracts.EvidenceReceipt.class);
+                        assertThat(second.getBody()).isNotNull();
+                        assertThat(second.getBody().getEvidenceHash()).isEqualTo(receipt.getEvidenceHash());
+                    });
+        } finally {
+            com.github.tomakehurst.wiremock.client.WireMock.removeStub(flightStub);
+            com.github.tomakehurst.wiremock.client.WireMock.removeStub(openAiStub);
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.Order(7)
+    void routesPermanentConsumerFailureToBrokerDeadLetterTopic() {
+        var flightStub = com.github.tomakehurst.wiremock.client.WireMock.stubFor(
+                com.github.tomakehurst.wiremock.client.WireMock.get(
+                                com.github.tomakehurst.wiremock.client.WireMock.urlMatching(".*/flights/DLT701"))
+                        .atPriority(1)
+                        .willReturn(com.github.tomakehurst.wiremock.client.WireMock.okJson("""
+                                {
+                                  "flights": [
+                                    {
+                                      "ident": "DLT701",
+                                      "fa_flight_id": "DLT701-2026",
+                                      "operator": "UAL",
+                                      "status": "Delayed",
+                                      "departure_delay": 3600,
+                                      "origin": {
+                                        "code": "ORD",
+                                        "code_icao": "KORD",
+                                        "city": "Chicago",
+                                        "name": "O'Hare Intl",
+                                        "timezone": "America/Chicago"
+                                      },
+                                      "destination": {
+                                        "code": "DEN",
+                                        "code_icao": "KDEN",
+                                        "city": "Denver",
+                                        "name": "Denver Intl",
+                                        "timezone": "America/Denver"
+                                      },
+                                      "scheduled_out": "2026-12-18T14:00:00Z"
+                                    }
+                                  ]
+                                }
+                                """)));
+        var badRequestStub = com.github.tomakehurst.wiremock.client.WireMock.stubFor(
+                com.github.tomakehurst.wiremock.client.WireMock.post(
+                                com.github.tomakehurst.wiremock.client.WireMock.urlMatching(".*/chat/completions"))
+                        .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("DLT701"))
+                        .atPriority(1)
+                        .willReturn(com.github.tomakehurst.wiremock.client.WireMock.aResponse()
+                                .withStatus(400)
+                                .withHeader("Content-Type", "application/json")
+                                .withBody("{\"error\":{\"message\":\"Permanent invalid request for DLT test\"}}")));
+
+        java.util.Properties consumerProps = new java.util.Properties();
+        consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,
+                setting("E2E_KAFKA_BOOTSTRAP", "localhost:29092"));
+        consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.GROUP_ID_CONFIG,
+                "e2e-dlt-verifier-" + java.util.UUID.randomUUID());
+        consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,
+                org.apache.kafka.common.serialization.StringDeserializer.class.getName());
+        consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,
+                org.apache.kafka.common.serialization.StringDeserializer.class.getName());
+
+        try (var consumer = new org.apache.kafka.clients.consumer.KafkaConsumer<String, String>(consumerProps)) {
+            consumer.subscribe(List.of("flight-data-events.DLT"));
+            FlightData candidate = findSingleCandidate("DLT701");
+            queueSelectedSummary("DLT701", candidate.getFaFlightId());
+
+            java.util.concurrent.atomic.AtomicBoolean foundDltRecord = new java.util.concurrent.atomic.AtomicBoolean(false);
+            org.awaitility.Awaitility.await()
+                    .atMost(java.time.Duration.ofSeconds(30))
+                    .pollInterval(java.time.Duration.ofMillis(300))
+                    .until(() -> {
+                        var records = consumer.poll(java.time.Duration.ofMillis(400));
+                        for (var record : records) {
+                            if (record.value() != null && record.value().contains("DLT701")) {
+                                foundDltRecord.set(true);
+                                return true;
+                            }
+                        }
+                        return foundDltRecord.get();
+                    });
+            assertThat(foundDltRecord.get()).isTrue();
+        } finally {
+            com.github.tomakehurst.wiremock.client.WireMock.removeStub(flightStub);
+            com.github.tomakehurst.wiremock.client.WireMock.removeStub(badRequestStub);
+        }
+    }
+
+    private FlightData findSingleCandidate(String ident) {
+        ResponseEntity<List<FlightData>> response = restTemplate.exchange(
+                EDGE_BASE_URL + "/api/v1/flight/" + ident + "/candidates",
                 org.springframework.http.HttpMethod.GET,
                 null,
-                new ParameterizedTypeReference<List<FlightDataResponse>>() {}
+                new ParameterizedTypeReference<List<FlightData>>() {}
         );
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull().hasSize(1);
@@ -515,7 +683,7 @@ class E2EFlightTrackingIntegrationTest {
 
     private void queueSelectedSummary(String ident, String faFlightId) {
         ResponseEntity<Map> response = restTemplate.postForEntity(
-                API_GATEWAY_BASE_URL + "/api/v1/flight/" + ident + "/instance/" + faFlightId + "/summary/retry",
+                EDGE_BASE_URL + "/api/v1/flight/" + ident + "/instance/" + faFlightId + "/summary/retry",
                 null,
                 Map.class
         );

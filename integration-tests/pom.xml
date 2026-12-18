@@ -24,6 +24,21 @@
     </properties>
 
     <dependencies>
+        <!-- Shared Contracts -->
+        <dependency>
+            <groupId>com.airlinetracker</groupId>
+            <artifactId>shared-contracts</artifactId>
+            <version>1.0.0</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Spring Kafka (broker DLT verification) -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- Spring Boot Test -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

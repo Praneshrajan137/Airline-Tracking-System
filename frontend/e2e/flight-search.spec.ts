@@ -55,3 +55,73 @@ test('guest selects a dated instance before its summary is requested', async ({ 
   expect(requestedSummaries).toHaveLength(1);
   expect(requestedSummaries[0]).toContain('/summary/fa-flight-current');
 });
+
+test('renders verified disruption evidence, statutory signals, and SHA-256 receipt download', async ({ page }) => {
+  await page.route('**/api/v1/flight/DAL777/candidates', (route) => route.fulfill({
+    json: [{
+      ...candidates[1],
+      ident: 'DAL777',
+      fa_flight_id: 'DAL777-DEMO-1',
+      status: 'Delayed',
+      origin: 'KATL',
+      destination: 'KJFK',
+    }],
+  }));
+  await page.route('**/api/v1/flight/DAL777/summary/DAL777-DEMO-1', (route) => route.fulfill({
+    json: {
+      ident: 'DAL777',
+      fa_flight_id: 'DAL777-DEMO-1',
+      summary_text: 'Demo summary: DAL777 is Delayed from Chicago to Los Angeles.',
+      generated_at: '2026-12-18T10:05:00Z',
+      evidence_hash: 'b'.repeat(64),
+      verification_status: 'DEMO_DETERMINISTIC',
+    },
+  }));
+  await page.route('**/api/v1/flight/DAL777/evidence/DAL777-DEMO-1', (route) => route.fulfill({
+    json: {
+      ident: 'DAL777',
+      fa_flight_id: 'DAL777-DEMO-1',
+      evidence_hash: 'b'.repeat(64),
+      hash_algorithm: 'SHA-256',
+      source_checked_at: '2026-12-18T10:04:00Z',
+      generated_at: '2026-12-18T10:05:00Z',
+      telemetry: {
+        flight: candidates[1],
+        origin_weather: { airport_code: 'KATL', flight_category: 'VFR', visibility_statute_mi: 10, wind_dir_degrees: 250, wind_speed_kt: 8, wind_gust_kt: null, ceiling_ft: null, wx_string: null, raw_metar: null, observed_at: null, source: 'Demo fixture', coverage_status: 'DEMO_FIXTURE' },
+        destination_weather: { airport_code: 'KJFK', flight_category: 'VFR', visibility_statute_mi: 10, wind_dir_degrees: 260, wind_speed_kt: 9, wind_gust_kt: null, ceiling_ft: null, wx_string: null, raw_metar: null, observed_at: null, source: 'Demo fixture', coverage_status: 'DEMO_FIXTURE' },
+        nas_programs: [],
+        coverage_flags: { faa_nas_coverage: 'DEMO_FIXTURE', weather_coverage: 'DEMO_FIXTURE', notes: 'Demo fixture' },
+        event_created_at: '2026-12-18T10:04:00Z',
+      },
+      rule_evaluation: {
+        departure_delay_minutes: 210,
+        arrival_delay_minutes: 210,
+        corroboration_status: 'LOCAL_WX_CLEAR_NO_NAS',
+        eu261_signal: 'NOT_TRIGGERED',
+        us_dot_signal: 'REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY',
+        coverage_caveat: 'Terminal feeds only.',
+        jurisdiction_note: 'Informational signal only, not legal advice.',
+        rule_version: 'flighttruth-rules-1.0',
+      },
+      brief: {
+        headline: 'DAL777 · Delayed',
+        claims: [{ statement: 'Terminal weather is VFR at KATL and KJFK.', category: 'WEATHER', citations: ['EV-WX-ORIG', 'EV-WX-DEST'] }],
+        plain_summary: 'Demo summary: DAL777 is Delayed.',
+        verification_status: 'DEMO_DETERMINISTIC',
+        verified_claim_count: 1,
+        total_claim_count: 1,
+        rejected_violations: [],
+        model_used: 'demo-deterministic',
+        generated_at: '2026-12-18T10:05:00Z',
+      },
+      canonical_payload_json: '{}',
+    },
+  }));
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'DAL777' }).click();
+  await expect(page.getByText('Cross-Source Evidence & Rights Signals')).toBeVisible();
+  await expect(page.getByText('1/1 claims grounded · DEMO_DETERMINISTIC')).toBeVisible();
+  await expect(page.getByText('b'.repeat(64))).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Download SHA-256 Receipt (.json)' })).toBeVisible();
+});

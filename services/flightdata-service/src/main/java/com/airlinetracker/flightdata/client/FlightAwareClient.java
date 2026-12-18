@@ -1,7 +1,7 @@
 package com.airlinetracker.flightdata.client;
 
 import com.airlinetracker.flightdata.config.RateLimitConfig;
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.FlightData;
 import com.airlinetracker.flightdata.exception.FlightNotFoundException;
 import com.airlinetracker.flightdata.exception.RateLimitExceededException;
 import com.fasterxml.jackson.databind.DeserializationFeature;

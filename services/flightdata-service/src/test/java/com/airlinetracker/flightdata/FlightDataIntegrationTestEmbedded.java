@@ -1,6 +1,7 @@
 package com.airlinetracker.flightdata;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.FlightData;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import org.junit.jupiter.api.*;
@@ -67,7 +68,7 @@ class FlightDataIntegrationTestEmbedded {
     private static RedisServer redisServer;
 
     // Kafka message queue for verification
-    private static BlockingQueue<FlightData> kafkaMessages = new LinkedBlockingQueue<>();
+    private static BlockingQueue<DisruptionTelemetryEvent> kafkaMessages = new LinkedBlockingQueue<>();
 
     @BeforeAll
     static void startServers() throws IOException {
@@ -106,9 +107,9 @@ class FlightDataIntegrationTestEmbedded {
      * Kafka listener to capture published messages
      */
     @KafkaListener(topics = "flight-data-updated", groupId = "test-group")
-    public void consumeKafkaMessage(FlightData flightData) {
-        System.out.println("Received Kafka message: " + flightData.getIdent());
-        kafkaMessages.add(flightData);
+    public void consumeKafkaMessage(DisruptionTelemetryEvent event) {
+        System.out.println("Received Kafka message: " + event.getFlight().getIdent());
+        kafkaMessages.add(event);
     }
 
     /**
@@ -171,10 +172,10 @@ class FlightDataIntegrationTestEmbedded {
         assertThat(response1.getBody().getGroundspeed()).isEqualTo(450);
 
         // Assert 2: Event published to Kafka
-        FlightData kafkaMessage = kafkaMessages.poll(10, TimeUnit.SECONDS);
+        DisruptionTelemetryEvent kafkaMessage = kafkaMessages.poll(10, TimeUnit.SECONDS);
         assertThat(kafkaMessage).isNotNull();
-        assertThat(kafkaMessage.getIdent()).isEqualTo("UAL123");
-        assertThat(kafkaMessage.getFaFlightId()).isEqualTo("UAL123-1678886400-airline-0123");
+        assertThat(kafkaMessage.getFlight().getIdent()).isEqualTo("UAL123");
+        assertThat(kafkaMessage.getFlight().getFaFlightId()).isEqualTo("UAL123-1678886400-airline-0123");
 
         // Assert 3: FlightAware API was called ONCE
         verify(1, getRequestedFor(urlEqualTo("/flights/" + ident)));

@@ -1,8 +1,11 @@
 package com.airlinetracker.llmsummary;
 
-import com.airlinetracker.llmsummary.dto.FlightData;
-import com.airlinetracker.llmsummary.dto.FlightSummaryResponse;
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.EvidenceReceipt;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.FlightSummaryResponse;
 import com.airlinetracker.llmsummary.entity.FlightSummary;
+import com.airlinetracker.llmsummary.repository.EvidenceSnapshotRepository;
 import com.airlinetracker.llmsummary.repository.FlightSummaryRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -58,9 +61,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-                "eureka.client.enabled=false",
-                "eureka.client.register-with-eureka=false",
-                "eureka.client.fetch-registry=false",
                 "openai.rate-limit.calls-per-minute=100"
         }
 )
@@ -126,10 +126,13 @@ class EndToEndIntegrationTest {
     private TestRestTemplate restTemplate;
 
     @Autowired
-    private KafkaTemplate<String, FlightData> testKafkaTemplate;
+    private KafkaTemplate<String, DisruptionTelemetryEvent> testKafkaTemplate;
 
     @Autowired
     private FlightSummaryRepository repository;
+
+    @Autowired
+    private EvidenceSnapshotRepository evidenceRepository;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -153,6 +156,7 @@ class EndToEndIntegrationTest {
     @BeforeEach
     void setUp() {
         // Clean database before each test
+        evidenceRepository.deleteAll();
         repository.deleteAll();
 
         // Reset WireMock stubs
@@ -229,8 +233,9 @@ class EndToEndIntegrationTest {
         String topic = "flight-data-events";
         String key = testFlightData.getFaFlightId();
 
-        System.out.println("✓ Step 3: Publishing FlightData to Kafka topic: " + topic);
-        testKafkaTemplate.send(topic, key, testFlightData).get(5, TimeUnit.SECONDS);
+        System.out.println("✓ Step 3: Publishing DisruptionTelemetryEvent to Kafka topic: " + topic);
+        testKafkaTemplate.send(topic, key, DisruptionTelemetryEvent.builder().flight(testFlightData).build())
+                .get(5, TimeUnit.SECONDS);
         System.out.println("✓ FlightData published successfully");
 
         // ========== STEP 4: Wait for Consumer to Process (CountDownLatch alternative) ==========
@@ -337,7 +342,8 @@ class EndToEndIntegrationTest {
                         .withBody(createOpenAiResponse(initialSummary))));
 
         // Publish initial event
-        testKafkaTemplate.send("flight-data-events", initialFlightData.getFaFlightId(), initialFlightData)
+        testKafkaTemplate.send("flight-data-events", initialFlightData.getFaFlightId(),
+                DisruptionTelemetryEvent.builder().flight(initialFlightData).build())
                 .get(5, TimeUnit.SECONDS);
 
         // Wait for processing
@@ -373,7 +379,8 @@ class EndToEndIntegrationTest {
                 .aircraftType(initialFlightData.getAircraftType())
                 .build();
 
-        testKafkaTemplate.send("flight-data-events", updatedFlightData.getFaFlightId(), updatedFlightData)
+        testKafkaTemplate.send("flight-data-events", updatedFlightData.getFaFlightId(),
+                DisruptionTelemetryEvent.builder().flight(updatedFlightData).build())
                 .get(5, TimeUnit.SECONDS);
 
         // Wait for processing
@@ -414,7 +421,8 @@ class EndToEndIntegrationTest {
                 .aircraftType("B738")
                 .build();
 
-        testKafkaTemplate.send("flight-data-events", testFlightData.getFaFlightId(), testFlightData)
+        testKafkaTemplate.send("flight-data-events", testFlightData.getFaFlightId(),
+                DisruptionTelemetryEvent.builder().flight(testFlightData).build())
                 .get(5, TimeUnit.SECONDS);
 
         // ========== STEP 3: Wait and Verify No Summary Saved ==========

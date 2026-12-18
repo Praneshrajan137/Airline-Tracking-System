@@ -149,7 +149,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       matrix:
-        service: [service-registry, api-gateway, flightdata-service, llm-summary-service]
+        service: [flightdata-service, llm-summary-service]
     permissions:
       contents: read
       packages: write

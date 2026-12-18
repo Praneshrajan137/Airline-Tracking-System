@@ -1,6 +1,6 @@
 package com.airlinetracker.flightdata.controller;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.FlightData;
 import com.airlinetracker.flightdata.exception.FlightNotFoundException;
 import com.airlinetracker.flightdata.exception.RateLimitExceededException;
 import com.airlinetracker.flightdata.exception.RateLimitUnavailableException;

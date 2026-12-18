@@ -82,10 +82,10 @@ fi
 
 # Check 1.2: Java version
 JAVA_VERSION=$(java -version 2>&1 | grep version | awk -F '"' '{print $2}' | cut -d'.' -f1)
-if [ "$JAVA_VERSION" == "17" ]; then
-    pass_test "Java 17 detected"
+if [ "$JAVA_VERSION" == "25" ]; then
+    pass_test "Java 25 detected"
 else
-    warn_test "Java version is $JAVA_VERSION, expected 17"
+    warn_test "Java version is $JAVA_VERSION, expected 25"
 fi
 
 # Check 1.3: Maven installed
@@ -98,7 +98,7 @@ else
 fi
 
 # Check 1.4: All service directories exist
-SERVICES=("service-registry" "api-gateway" "flightdata-service" "llm-summary-service")
+SERVICES=("shared-contracts" "flightdata-service" "llm-summary-service")
 for service in "${SERVICES[@]}"; do
     if [ -d "services/$service" ]; then
         pass_test "Service directory exists: $service"

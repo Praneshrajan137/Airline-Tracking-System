@@ -31,26 +31,13 @@ spring:
       properties:
         spring.json.trusted.packages: "*"
 
-# Server Configuration (merged - removed duplicate)
+# Server Configuration
 server:
   port: ${SERVER_PORT:8082}
   error:
     include-message: never
     include-stacktrace: never
     include-exception: false
-
-# Eureka Configuration
-eureka:
-  client:
-    service-url:
-      defaultZone: ${EUREKA_DEFAULT_ZONE:http://service-registry:8761/eureka/}
-    fetch-registry: true
-    register-with-eureka: true
-  instance:
-    prefer-ip-address: false
-    hostname: ${EUREKA_INSTANCE_HOSTNAME:llm-summary-service}
-    lease-renewal-interval-in-seconds: 30
-    lease-expiration-duration-in-seconds: 90
 
 # OpenAI API Configuration
 openai:

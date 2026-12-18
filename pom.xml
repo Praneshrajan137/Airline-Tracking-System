@@ -19,8 +19,7 @@
     <description>Java reactor for the Airline Tracker services and integration checks</description>
 
     <modules>
-        <module>services/service-registry</module>
-        <module>services/api-gateway</module>
+        <module>services/shared-contracts</module>
         <module>services/flightdata-service</module>
         <module>services/llm-summary-service</module>
         <module>integration-tests</module>

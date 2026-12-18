@@ -1,6 +1,6 @@
 package com.airlinetracker.flightdata.config;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.FlightData;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -18,6 +18,7 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 @Configuration
 @EnableCaching
@@ -28,16 +29,23 @@ public class RedisConfig {
         mapper.registerModule(new JavaTimeModule());
         mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         JavaType candidateList = mapper.getTypeFactory().constructCollectionType(List.class, FlightData.class);
-        Jackson2JsonRedisSerializer<List<FlightData>> serializer =
+        Jackson2JsonRedisSerializer<List<FlightData>> candidateSerializer =
                 new Jackson2JsonRedisSerializer<>(mapper, candidateList);
 
-        RedisCacheConfiguration cacheConfig = RedisCacheConfiguration.defaultCacheConfig()
+        RedisCacheConfiguration shortTtlConfig = RedisCacheConfiguration.defaultCacheConfig()
                 .entryTtl(Duration.ofMinutes(5))
                 .serializeKeysWith(RedisSerializationContext.SerializationPair
                         .fromSerializer(new StringRedisSerializer()))
-                .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(serializer))
+                .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(candidateSerializer))
                 .disableCachingNullValues();
 
-        return RedisCacheManager.builder(connectionFactory).cacheDefaults(cacheConfig).build();
+        RedisCacheConfiguration staleFallbackConfig = shortTtlConfig.entryTtl(Duration.ofMinutes(60));
+
+        return RedisCacheManager.builder(connectionFactory)
+                .cacheDefaults(shortTtlConfig)
+                .withInitialCacheConfigurations(Map.of(
+                        "flight-candidates", shortTtlConfig,
+                        "flight-candidates-stale", staleFallbackConfig))
+                .build();
     }
 }

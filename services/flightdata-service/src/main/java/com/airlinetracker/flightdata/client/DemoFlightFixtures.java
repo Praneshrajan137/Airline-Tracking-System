@@ -1,6 +1,6 @@
 package com.airlinetracker.flightdata.client;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.FlightData;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -37,6 +37,11 @@ final class DemoFlightFixtures {
                     "KJFK", "John F. Kennedy International", "New York", "America/New_York",
                     now.minusSeconds(14_400), now.minusSeconds(14_100), now.minusSeconds(10_800), now.minusSeconds(10_920),
                     "A321", null, null, null, null, null));
+            case "DAL777" -> List.of(flight(fixtureId("DAL777", now.minusSeconds(18_000), "America/New_York", 1), "DAL777", "Delayed",
+                    "KATL", "Hartsfield-Jackson Atlanta International", "Atlanta", "America/New_York",
+                    "KJFK", "John F. Kennedy International", "New York", "America/New_York",
+                    now.minusSeconds(18_000), now.minusSeconds(5_400), now.minusSeconds(10_800), now.plusSeconds(1_800),
+                    "A321", 38.9, -77.1, 34_000, 448, now.minusSeconds(180)));
             default -> List.of();
         };
     }
@@ -59,7 +64,8 @@ final class DemoFlightFixtures {
                 .destinationTimezone(destinationZone)
                 .scheduledOut(scheduledOut).actualOut(actualOut).scheduledIn(scheduledIn).actualIn(actualIn)
                 .aircraftType(aircraft).latitude(latitude).longitude(longitude).altitude(altitude)
-                .groundspeed(groundspeed).lastPositionAt(positionAt).dataSource("Demo fixture")
+                .groundspeed(groundspeed).lastPositionAt(positionAt)
+                .dataSource("Demo fixture").cacheStatus("DEMO_FIXTURE")
                 .build();
     }
 }

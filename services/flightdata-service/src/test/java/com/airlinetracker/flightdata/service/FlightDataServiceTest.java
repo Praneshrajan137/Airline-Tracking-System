@@ -1,7 +1,10 @@
 package com.airlinetracker.flightdata.service;
 
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.flightdata.client.AviationWeatherClient;
+import com.airlinetracker.flightdata.client.FaaNasStatusClient;
 import com.airlinetracker.flightdata.client.FlightAwareClient;
-import com.airlinetracker.flightdata.dto.FlightData;
 import com.airlinetracker.flightdata.exception.SummaryEventUnavailableException;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.Counter;
@@ -13,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 import org.springframework.kafka.core.KafkaTemplate;
 import reactor.core.publisher.Mono;
 
@@ -45,7 +50,7 @@ class FlightDataServiceTest {
     private FlightAwareClient flightAwareClient;
 
     @Mock
-    private KafkaTemplate<String, FlightData> kafkaTemplate;
+    private KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate;
 
     private MeterRegistry meterRegistry;
     private CircuitBreakerRegistry circuitBreakerRegistry;
@@ -230,11 +235,11 @@ class FlightDataServiceTest {
 
     @Test
     void wrapsKafkaFailureWhenQueueingSummaryRetry() {
-        FlightData flight = FlightData.builder().faFlightId("UAL123-1").ident("UAL123").build();
-        CompletableFuture<org.springframework.kafka.support.SendResult<String, FlightData>> failedSend =
+        FlightData flight = FlightData.builder().faFlightId("UAL123-1").ident("UAL123").origin("KORD").destination("KLAX").build();
+        CompletableFuture<org.springframework.kafka.support.SendResult<String, DisruptionTelemetryEvent>> failedSend =
                 new CompletableFuture<>();
         failedSend.completeExceptionally(new IllegalStateException("Kafka unavailable"));
-        when(kafkaTemplate.send(anyString(), anyString(), any(FlightData.class))).thenReturn(failedSend);
+        when(kafkaTemplate.send(anyString(), anyString(), any(DisruptionTelemetryEvent.class))).thenReturn(failedSend);
 
         assertThatThrownBy(() -> flightDataService.requestSummary(flight))
                 .isInstanceOf(SummaryEventUnavailableException.class)
@@ -243,19 +248,58 @@ class FlightDataServiceTest {
     }
 
     @Test
-    void publishesOnlyTheExplicitlySelectedFlightForSummaryGeneration() {
+    void publishesEnrichedTelemetryEventForExplicitlySelectedFlight() {
         FlightData selected = FlightData.builder()
                 .faFlightId("UAL123-SELECTED")
                 .ident("UAL123")
                 .status("Scheduled")
+                .origin("KORD")
+                .destination("KLAX")
                 .build();
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
+        when(kafkaTemplate.send(anyString(), anyString(), any(DisruptionTelemetryEvent.class)))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         flightDataService.requestSummary(selected);
 
-        verify(kafkaTemplate).send("flight-data-events", "UAL123-SELECTED", selected);
+        verify(kafkaTemplate).send(eq("flight-data-events"), eq("UAL123-SELECTED"), argThat(event ->
+                event.getFlight().getFaFlightId().equals("UAL123-SELECTED")
+                        && event.getOriginWeather() != null
+                        && event.getCoverageFlags() != null));
         verifyNoMoreInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void servesStaleCachedCandidatesWhenUpstreamProviderFailsAfterPriorLookup() {
+        CacheManager cacheManager = new ConcurrentMapCacheManager("flight-candidates", "flight-candidates-stale");
+        FlightDataService serviceWithFallback = new FlightDataService(
+                flightAwareClient,
+                new AviationWeatherClient("http://localhost:0", true, 60),
+                new FaaNasStatusClient("http://localhost:0", true),
+                kafkaTemplate,
+                meterRegistry,
+                circuitBreakerRegistry,
+                cacheManager);
+        FlightData initial = FlightData.builder()
+                .faFlightId("UAL123-CACHED")
+                .ident("UAL123")
+                .status("En-Route / In Flight")
+                .origin("KORD")
+                .destination("KLAX")
+                .build();
+        when(flightAwareClient.getFlightsByIdent("UAL123"))
+                .thenReturn(Mono.just(List.of(initial)))
+                .thenReturn(Mono.error(new IllegalStateException("FlightAware 503")));
+
+        List<FlightData> live = serviceWithFallback.getFlightsByIdent("UAL123");
+        assertThat(live.get(0).getCacheStatus()).isEqualTo("LIVE");
+
+        List<FlightData> fallback = serviceWithFallback.getFlightsByIdent("UAL123");
+        assertThat(fallback).hasSize(1);
+        assertThat(fallback.get(0).getFaFlightId()).isEqualTo("UAL123-CACHED");
+        assertThat(fallback.get(0).getCacheStatus()).isEqualTo("CACHE_STALE_FALLBACK");
+        assertThat(fallback.get(0).getCheckedAt()).isEqualTo(live.get(0).getCheckedAt());
+        assertThat(meterRegistry.counter("flight_stale_fallbacks", "service", "flightdata-service").count())
+                .isEqualTo(1.0);
     }
 }
 

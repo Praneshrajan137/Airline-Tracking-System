@@ -121,4 +121,84 @@ describe('guest flight journey', () => {
     ));
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/summary/retry'))).toHaveLength(1);
   });
+
+  it('renders cross-source evidence, grounded claims, and SHA-256 digest when available', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/candidates')) {
+        return jsonResponse([{
+          ...candidates[1],
+          ident: 'DAL777',
+          fa_flight_id: 'DAL777-1',
+          status: 'Delayed',
+          origin: 'KATL',
+          destination: 'KJFK',
+          cache_status: 'CACHE_STALE_FALLBACK',
+        }]);
+      }
+      if (url.endsWith('/summary/DAL777-1')) {
+        return jsonResponse({
+          ident: 'DAL777',
+          fa_flight_id: 'DAL777-1',
+          summary_text: 'DAL777 is delayed with clear terminal weather.',
+          generated_at: '2026-12-18T10:05:00Z',
+          evidence_hash: 'a'.repeat(64),
+          verification_status: 'VERIFIED_ALL_CLAIMS',
+        });
+      }
+      if (url.endsWith('/evidence/DAL777-1')) {
+        return jsonResponse({
+          ident: 'DAL777',
+          fa_flight_id: 'DAL777-1',
+          evidence_hash: 'a'.repeat(64),
+          hash_algorithm: 'SHA-256',
+          source_checked_at: '2026-12-18T10:04:00Z',
+          generated_at: '2026-12-18T10:05:00Z',
+          telemetry: {
+            flight: candidates[1],
+            origin_weather: { airport_code: 'KATL', flight_category: 'VFR', visibility_statute_mi: 10, wind_dir_degrees: 250, wind_speed_kt: 8, wind_gust_kt: null, ceiling_ft: null, wx_string: null, raw_metar: null, observed_at: null, source: 'NOAA', coverage_status: 'METAR_AVAILABLE' },
+            destination_weather: { airport_code: 'KJFK', flight_category: 'VFR', visibility_statute_mi: 10, wind_dir_degrees: 260, wind_speed_kt: 9, wind_gust_kt: null, ceiling_ft: null, wx_string: null, raw_metar: null, observed_at: null, source: 'NOAA', coverage_status: 'METAR_AVAILABLE' },
+            nas_programs: [],
+            coverage_flags: { faa_nas_coverage: 'US_FAA_COVERED', weather_coverage: 'METAR_AVAILABLE', notes: 'Captured' },
+            event_created_at: '2026-12-18T10:04:00Z',
+          },
+          rule_evaluation: {
+            departure_delay_minutes: 210,
+            arrival_delay_minutes: 210,
+            corroboration_status: 'LOCAL_WX_CLEAR_NO_NAS',
+            eu261_signal: 'NOT_TRIGGERED',
+            us_dot_signal: 'REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY',
+            coverage_caveat: 'En-route ATC cannot be ruled out from terminal feeds alone.',
+            jurisdiction_note: 'Informational signal only, not legal advice.',
+            rule_version: 'flighttruth-rules-1.0',
+          },
+          brief: {
+            headline: 'DAL777 · Delayed',
+            claims: [{ statement: 'Both airports show VFR weather.', category: 'WEATHER', citations: ['EV-WX-ORIG', 'EV-WX-DEST'] }],
+            plain_summary: 'DAL777 is delayed with clear terminal weather.',
+            verification_status: 'VERIFIED_ALL_CLAIMS',
+            verified_claim_count: 1,
+            total_claim_count: 1,
+            rejected_violations: [],
+            model_used: 'gpt-6-luna',
+            generated_at: '2026-12-18T10:05:00Z',
+          },
+          canonical_payload_json: '{}',
+        });
+      }
+      return jsonResponse({ error: 'Not found', message: url }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'DAL777' }));
+
+    await screen.findByText('Cross-Source Evidence & Rights Signals');
+    expect(screen.getByText(/Stale cached fallback/)).toBeTruthy();
+    expect(screen.getByText(/1\/1 claims grounded/)).toBeTruthy();
+    expect(screen.getByText(/REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY/)).toBeTruthy();
+    expect(screen.getByText('a'.repeat(64))).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download SHA-256 Receipt (.json)' })).toBeTruthy();
+  });
 });

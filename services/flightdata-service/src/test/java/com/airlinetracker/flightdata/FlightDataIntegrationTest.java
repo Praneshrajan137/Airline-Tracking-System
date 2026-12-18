@@ -1,6 +1,7 @@
 package com.airlinetracker.flightdata;
 
-import com.airlinetracker.flightdata.dto.FlightData;
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.FlightData;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import org.junit.jupiter.api.AfterAll;
@@ -76,7 +77,7 @@ class FlightDataIntegrationTest {
             .withExposedPorts(6379);
 
     // Kafka message queue for verification
-    private static BlockingQueue<FlightData> kafkaMessages = new LinkedBlockingQueue<>();
+    private static BlockingQueue<DisruptionTelemetryEvent> kafkaMessages = new LinkedBlockingQueue<>();
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
@@ -105,8 +106,8 @@ class FlightDataIntegrationTest {
      * Kafka listener to capture published messages
      */
     @KafkaListener(topics = "flight-data-events", groupId = "test-group")
-    public void consumeKafkaMessage(FlightData flightData) {
-        kafkaMessages.add(flightData);
+    public void consumeKafkaMessage(DisruptionTelemetryEvent event) {
+        kafkaMessages.add(event);
     }
 
     /**
@@ -180,10 +181,10 @@ class FlightDataIntegrationTest {
         // Assert 3: Event published to Kafka
         // Wait for Kafka message (increased timeout for EmbeddedKafka startup)
         Thread.sleep(2000); // Give Kafka producer/consumer time to process
-        FlightData kafkaMessage = kafkaMessages.poll(15, TimeUnit.SECONDS);
+        DisruptionTelemetryEvent kafkaMessage = kafkaMessages.poll(15, TimeUnit.SECONDS);
         assertThat(kafkaMessage).isNotNull();
-        assertThat(kafkaMessage.getIdent()).isEqualTo("UAL123");
-        assertThat(kafkaMessage.getFaFlightId()).isEqualTo("UAL123-1678886400-airline-0123");
+        assertThat(kafkaMessage.getFlight().getIdent()).isEqualTo("UAL123");
+        assertThat(kafkaMessage.getFlight().getFaFlightId()).isEqualTo("UAL123-1678886400-airline-0123");
 
         // Assert 4: FlightAware API was called ONCE
         verify(1, getRequestedFor(urlEqualTo("/flights/" + ident)));

@@ -60,7 +60,7 @@ jobs:
           # Check for all microservices
           echo ""
           echo "🔍 Checking microservices..."
-          for service in service-registry api-gateway flightdata-service llm-summary-service; do
+          for service in flightdata-service llm-summary-service; do
             if [ -d "services/$service" ]; then
               echo "✅ services/$service directory exists"
               
