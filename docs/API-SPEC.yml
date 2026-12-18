@@ -1,12 +1,13 @@
 openapi: 3.0.3
 info:
   title: FlightTruth — Time-Aligned Aviation Provenance & Excuse Auditing API
-  version: 2.1.0
+  version: 3.0.0
   description: >
     Stateless edge HTTP contract served by flightdata-service (:8080), which handles edge
     security, Redis Lua token-bucket rate limiting, live/fixture flight lookup, time-windowed
-    NOAA METAR and commercial-filtered FAA NAS telemetry fusion, scheduled NAS archiving,
-    zero-paid-key direct route auditing, and proxying to llm-summary-service (:8082).
+    NOAA METAR/TAF/SIGMET, commercial-filtered FAA NAS telemetry + 0-program heartbeat archives,
+    OpenSky peer-traffic cohorts, zero-paid-key direct & B2B ClaimTech corroboration,
+    and proxying to llm-summary-service (:8082).
 servers:
   - url: http://localhost:8080
     description: Local edge entrypoint (or via nginx /api proxy on http://localhost)
@@ -77,12 +78,31 @@ paths:
           description: DisruptionTelemetryEvent published to Kafka (flight-data-events)
   /api/v1/audit/direct:
     post:
-      summary: Run a synchronous $0-FlightAware-key direct disruption and airline-excuse audit against open NOAA + FAA feeds
+      summary: Run a synchronous $0-FlightAware-key direct disruption and airline-excuse audit against open NOAA + FAA + OpenSky feeds
       responses:
         '200':
           description: Signed EvidenceReceipt (SHA-256 + Ed25519)
         '400':
           description: Validation error
+        '429':
+          description: Edge client summary/audit bucket exhausted
+        '503':
+          description: Downstream provenance service or Redis rate limiter unavailable
+  /api/v1/corroborate:
+    post:
+      summary: B2B ClaimTech / card-benefit adjudication endpoint returning structured corroboration, peer traffic, Known-Hazard TAF/SIGMET signals, and a signed EvidenceReceipt ($0 FlightAware redistribution)
+      parameters:
+        - in: header
+          name: X-FlightTruth-B2B-Key
+          required: false
+          schema:
+            type: string
+          description: Required in constant-time check when B2B_API_KEY is configured
+      responses:
+        '200':
+          description: CorroborationResponse JSON wrapping structured signals and signed EvidenceReceipt
+        '401':
+          description: Missing or invalid X-FlightTruth-B2B-Key when configured
         '429':
           description: Edge client summary/audit bucket exhausted
         '503':
@@ -113,6 +133,12 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: afterSeq
+          required: false
+          schema:
+            type: integer
+          description: Optional prior sequence number; holds 404 until a newer sequence is persisted
       responses:
         '200':
           description: FlightSummaryResponse JSON
@@ -170,6 +196,12 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: afterSeq
+          required: false
+          schema:
+            type: integer
+          description: Optional prior sequence number; holds 404 until a newer sequence is persisted
       responses:
         '200':
           description: text/event-stream emitting EvidenceReceipt JSON on persistence

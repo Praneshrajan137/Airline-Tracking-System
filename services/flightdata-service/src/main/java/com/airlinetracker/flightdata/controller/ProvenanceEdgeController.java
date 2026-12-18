@@ -1,11 +1,17 @@
 package com.airlinetracker.flightdata.controller;
 
 import com.airlinetracker.contracts.AirportCatalog;
+import com.airlinetracker.contracts.CorroborationRequest;
+import com.airlinetracker.contracts.CorroborationResponse;
 import com.airlinetracker.contracts.DirectAuditRequest;
 import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.EvidenceReceipt;
 import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.RuleEvaluation;
+import com.airlinetracker.contracts.TelemetryCoverageFlags;
 import com.airlinetracker.flightdata.service.FlightDataService;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -13,19 +19,21 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Optional;
 
 /**
- * Edge controller for zero-paid-key direct open-telemetry disruption audits and cryptographic
- * Ed25519 receipt verification.
+ * Edge controller for zero-paid-key direct open-telemetry disruption audits,
+ * B2B ClaimTech corroboration, and cryptographic Ed25519 receipt verification.
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -34,14 +42,25 @@ public class ProvenanceEdgeController {
     private final FlightDataService flightDataService;
     private final RestClient restClient;
     private final boolean demoMode;
+    private final String b2bApiKey;
 
+    @Autowired
     public ProvenanceEdgeController(
             FlightDataService flightDataService,
             @Value("${summary.service.base-url:http://localhost:8082}") String summaryBaseUrl,
-            @Value("${demo.enabled:false}") boolean demoMode) {
+            @Value("${demo.enabled:false}") boolean demoMode,
+            @Value("${b2b.api-key:}") String b2bApiKey) {
         this.flightDataService = flightDataService;
         this.restClient = RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build();
         this.demoMode = demoMode;
+        this.b2bApiKey = b2bApiKey == null ? "" : b2bApiKey.trim();
+    }
+
+    public ProvenanceEdgeController(
+            FlightDataService flightDataService,
+            String summaryBaseUrl,
+            boolean demoMode) {
+        this(flightDataService, summaryBaseUrl, demoMode, "");
     }
 
     @GetMapping("/provenance/public-key")
@@ -56,6 +75,61 @@ public class ProvenanceEdgeController {
 
     @PostMapping("/audit/direct")
     public ResponseEntity<byte[]> directAudit(@Valid @RequestBody DirectAuditRequest request) {
+        DisruptionTelemetryEvent event = buildDirectEvent(request);
+        return forwardPost("/api/v1/audit/direct", event);
+    }
+
+    @PostMapping("/corroborate")
+    public ResponseEntity<?> corroborateClaim(
+            @RequestHeader(value = "X-FlightTruth-B2B-Key", required = false) String suppliedKey,
+            @Valid @RequestBody CorroborationRequest request) {
+        if (!b2bApiKey.isEmpty() && !constantTimeMatches(b2bApiKey, suppliedKey)) {
+            return ResponseEntity.status(401)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body("{\"status\":401,\"error\":\"Unauthorized\",\"message\":\"Valid X-FlightTruth-B2B-Key header is required.\"}");
+        }
+        DisruptionTelemetryEvent event = buildDirectEvent(request.toDirectAuditRequest());
+        try {
+            EvidenceReceipt receipt = restClient.post()
+                    .uri("/api/v1/audit/direct")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(event)
+                    .retrieve()
+                    .body(EvidenceReceipt.class);
+            if (receipt == null) {
+                return unavailableResponse();
+            }
+            RuleEvaluation eval = receipt.getRuleEvaluation();
+            TelemetryCoverageFlags cov = receipt.getTelemetry() != null
+                    ? receipt.getTelemetry().getCoverageFlags() : null;
+            return ResponseEntity.ok(CorroborationResponse.builder()
+                    .claimReferenceId(request.getClaimReferenceId())
+                    .ident(receipt.getIdent())
+                    .faFlightId(receipt.getFaFlightId())
+                    .corroborationStatus(eval != null ? eval.getCorroborationStatus() : null)
+                    .excuseConsistencySignal(eval != null ? eval.getExcuseConsistencySignal() : null)
+                    .parsedExcuseCategory(eval != null ? eval.getParsedExcuseCategory() : null)
+                    .peerTrafficSignal(eval != null ? eval.getPeerTrafficSignal() : null)
+                    .knownHazardSignal(eval != null ? eval.getKnownHazardSignal() : null)
+                    .eu261Signal(eval != null ? eval.getEu261Signal() : null)
+                    .usDotSignal(eval != null ? eval.getUsDotSignal() : null)
+                    .faaNasCoverage(cov != null ? cov.getFaaNasCoverage() : null)
+                    .temporalAlignment(cov != null ? cov.getTemporalAlignment() : null)
+                    .evidenceHash(receipt.getEvidenceHash())
+                    .ed25519Signature(receipt.getEd25519Signature())
+                    .signerKeyId(receipt.getSignerKeyId())
+                    .receipt(receipt)
+                    .build());
+        } catch (HttpStatusCodeException exception) {
+            return ResponseEntity.status(exception.getStatusCode())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(exception.getResponseBodyAsByteArray());
+        } catch (Exception exception) {
+            return unavailableResponse();
+        }
+    }
+
+    private DisruptionTelemetryEvent buildDirectEvent(DirectAuditRequest request) {
         String ident = request.getIdent().trim().toUpperCase(Locale.ROOT);
         String originIcao = AirportCatalog.toIcao(request.getOrigin());
         String destIcao = AirportCatalog.toIcao(request.getDestination());
@@ -83,12 +157,18 @@ public class ProvenanceEdgeController {
                 .scheduledIn(request.getScheduledIn())
                 .actualIn(request.getActualIn())
                 .checkedAt(now)
-                .dataSource(demoMode ? "Direct Demo Open-Telemetry Audit" : "Direct Open-Telemetry Audit (NOAA + FAA)")
+                .dataSource(demoMode ? "Direct Demo Open-Telemetry Audit" : "Direct Open-Telemetry Audit (NOAA + FAA + OpenSky)")
                 .cacheStatus(demoMode ? "DEMO_FIXTURE" : "LIVE")
                 .build();
 
-        DisruptionTelemetryEvent event = flightDataService.buildTelemetryEvent(flight, request.getAirlineNotice());
-        return forwardPost("/api/v1/audit/direct", event);
+        return flightDataService.buildTelemetryEvent(flight, request.getAirlineNotice());
+    }
+
+    private static boolean constantTimeMatches(String expected, String provided) {
+        if (provided == null) return false;
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                provided.trim().getBytes(StandardCharsets.UTF_8));
     }
 
     private ResponseEntity<byte[]> forwardGet(String path) {

@@ -81,6 +81,7 @@ public class EdgeRateLimitFilter extends OncePerRequestFilter {
         if (path == null) return true;
         return !(path.startsWith("/api/v1/flight/")
                 || path.startsWith("/api/v1/audit/")
+                || path.startsWith("/api/v1/corroborate")
                 || path.startsWith("/api/v1/provenance/"));
     }
 
@@ -88,7 +89,8 @@ public class EdgeRateLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
         String path = request.getRequestURI();
-        boolean isSummaryOrEvidence = path.contains("/summary") || path.contains("/evidence") || path.startsWith("/api/v1/audit/");
+        boolean isSummaryOrEvidence = path.contains("/summary") || path.contains("/evidence")
+                || path.startsWith("/api/v1/audit/") || path.startsWith("/api/v1/corroborate");
         String bucket = isSummaryOrEvidence ? "summary" : "flight";
         int capacity = isSummaryOrEvidence ? summaryBurstCapacity : flightBurstCapacity;
         String clientKey = resolveClientAddress(request);

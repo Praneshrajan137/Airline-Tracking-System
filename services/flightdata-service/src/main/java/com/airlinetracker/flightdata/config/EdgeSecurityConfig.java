@@ -47,6 +47,7 @@ public class EdgeSecurityConfig {
                         .requestMatchers(HttpMethod.POST,
                                 "/api/v1/flight/*/instance/*/summary/retry",
                                 "/api/v1/audit/direct",
+                                "/api/v1/corroborate",
                                 "/api/v1/provenance/verify").permitAll()
                         .anyRequest().denyAll()
                 )
