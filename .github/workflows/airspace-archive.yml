@@ -1,0 +1,73 @@
+name: Open Airspace Archive (Raw FAA/NOAA + RFC 3161)
+
+on:
+  schedule:
+    # Minute 17 minimizes GitHub Actions top-of-hour cron jitter; public repos consume 0 billed minutes.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  archive:
+    name: Capture raw FAA NAS, ATCSCC, NOAA METAR/TAF/SIGMET & RFC 3161 stamp
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run archive collector unit tests
+        run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+      - name: Download prior daily release bundle if present (append hourly slots)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DAY="$(date -u +%Y-%m-%d)"
+          TAG="archive-${DAY}"
+          mkdir -p "archive-out/${DAY}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release download "${TAG}" -p "archive-${DAY}.tar.gz" -D /tmp/prev || true
+            if [ -f "/tmp/prev/archive-${DAY}.tar.gz" ]; then
+              tar -xzf "/tmp/prev/archive-${DAY}.tar.gz" -C archive-out
+            fi
+          fi
+
+      - name: Capture raw snapshot and request FreeTSA RFC 3161 token
+        run: |
+          python scripts/archive_airspace.py --out-dir archive-out --tsa-url https://freetsa.org/tsr
+
+      - name: Verify daily bundle offline before publishing
+        run: |
+          DAY="$(date -u +%Y-%m-%d)"
+          python scripts/verify_archive_bundle.py "archive-out/${DAY}"
+
+      - name: Pack and publish daily GitHub Release (zero bloat on main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DAY="$(date -u +%Y-%m-%d)"
+          TAG="archive-${DAY}"
+          tar -czf "archive-${DAY}.tar.gz" -C archive-out "${DAY}"
+          sha256sum "archive-${DAY}.tar.gz" "archive-out/${DAY}/manifest.json" > "archive-${DAY}.sha256"
+          ASSETS=("archive-${DAY}.tar.gz" "archive-out/${DAY}/manifest.json" "archive-${DAY}.sha256")
+          if [ -f "archive-out/${DAY}/manifest.tsr" ]; then
+            ASSETS+=("archive-out/${DAY}/manifest.tsr")
+          fi
+          if [ -f "archive-out/${DAY}/tsa-status.json" ]; then
+            ASSETS+=("archive-out/${DAY}/tsa-status.json")
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              --title "Open Airspace Archive ${DAY}" \
+              --notes "Hourly raw US-Gov public-domain FAA NAS XML, FAA ATCSCC advisory listing, and NOAA METAR/TAF/SIGMET snapshots with SHA-256 Merkle root and optional FreeTSA RFC 3161 .tsr timestamp token. Verify offline with scripts/verify_archive_bundle.py."
+          fi
