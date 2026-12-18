@@ -191,32 +191,15 @@ class EndToEndIntegrationTest {
                 .groundspeed(450)
                 .build();
 
-        String expectedSummary = "United Flight 123 (UAL123) is currently en route from Chicago (KORD) to Los Angeles (KLAX). " +
-                "The flight departed at 10:00 AM and is expected to arrive on schedule.";
+        String expectedSummary = "UAL123 is currently En-Route / In Flight from Chicago (KORD) to Los Angeles (KLAX) on a B738.";
 
         // ========== STEP 2: Mock OpenAI API ==========
 
-        String openAiResponse = """
-                {
-                    "id": "chatcmpl-123",
-                    "object": "chat.completion",
-                    "created": 1677652288,
-                    "model": "gpt-6-luna",
-                    "choices": [{
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": "%s"
-                        },
-                        "finish_reason": "stop"
-                    }],
-                    "usage": {
-                        "prompt_tokens": 200,
-                        "completion_tokens": 50,
-                        "total_tokens": 250
-                    }
-                }
-                """.formatted(expectedSummary);
+        String openAiResponse = createGroundedOpenAiResponse(
+                "UAL123",
+                "UAL123 En-Route / In Flight",
+                "UAL123 is currently En-Route / In Flight from Chicago (KORD) to Los Angeles (KLAX).",
+                expectedSummary);
 
         stubFor(post(urlEqualTo("/chat/completions"))
                 .withHeader("Authorization", equalTo("Bearer test-key-123"))
@@ -332,14 +315,18 @@ class EndToEndIntegrationTest {
                 .aircraftType("A320")
                 .build();
 
-        String initialSummary = "Delta Flight 456 is en route from New York to San Francisco.";
+        String initialSummary = "DL456 is Scheduled from KJFK to KSFO on an A320.";
 
         // Mock OpenAI for initial request
         stubFor(post(urlEqualTo("/chat/completions"))
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
-                        .withBody(createOpenAiResponse(initialSummary))));
+                        .withBody(createGroundedOpenAiResponse(
+                                "DL456",
+                                "DL456 Scheduled",
+                                "DL456 is Scheduled from KJFK to KSFO.",
+                                initialSummary))));
 
         // Publish initial event
         testKafkaTemplate.send("flight-data-events", initialFlightData.getFaFlightId(),
@@ -355,7 +342,7 @@ class EndToEndIntegrationTest {
 
         // ========== STEP 2: Update Summary with New Data ==========
 
-        String updatedSummary = "Delta Flight 456 has landed in San Francisco at 11:30 AM.";
+        String updatedSummary = "DL456 has Landed at KSFO from KJFK on an A320.";
 
         // Mock OpenAI for updated request
         wireMockServer.resetAll();
@@ -363,7 +350,11 @@ class EndToEndIntegrationTest {
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
-                        .withBody(createOpenAiResponse(updatedSummary))));
+                        .withBody(createGroundedOpenAiResponse(
+                                "DL456",
+                                "DL456 Landed",
+                                "DL456 has Landed at KSFO from KJFK.",
+                                updatedSummary))));
 
         // Publish update event (same fa_flight_id)
         FlightData updatedFlightData = FlightData.builder()
@@ -461,9 +452,17 @@ class EndToEndIntegrationTest {
     // ========== Helper Methods ==========
 
     /**
-     * Create OpenAI API response JSON
+     * Create grounded OpenAI structured brief API response JSON matching ClaimGrounderVerifier invariants.
      */
-    private String createOpenAiResponse(String summaryText) {
+    private String createGroundedOpenAiResponse(
+            String ident,
+            String headline,
+            String claimStatement,
+            String plainSummary) {
+        String briefJson = String.format(
+                "{\"headline\":\"%s\",\"claims\":[{\"statement\":\"%s\",\"category\":\"STATUS\",\"citations\":[\"EV-FLT\"]}],\"plain_summary\":\"%s\",\"airline_claimed_cause\":\"NONE\",\"contradiction_verdict\":\"NO_AIRLINE_EXCUSE_SUPPLIED\",\"traveler_decision_guidance\":\"Track live flight updates for %s.\"}",
+                headline, claimStatement, plainSummary, ident);
+        String escapedContent = briefJson.replace("\\", "\\\\").replace("\"", "\\\"");
         return """
                 {
                     "id": "chatcmpl-123",
@@ -484,6 +483,6 @@ class EndToEndIntegrationTest {
                         "total_tokens": 250
                     }
                 }
-                """.formatted(summaryText);
+                """.formatted(escapedContent);
     }
 }
