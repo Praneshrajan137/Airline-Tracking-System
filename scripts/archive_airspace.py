@@ -173,7 +173,9 @@ def extract_event_advisory_urls(events_json_bytes: bytes, cap: int = MAX_LINKED_
                 continue
             if not parsed.path.startswith("/adv/"):
                 continue
-            clean = raw_url.strip()
+            # FAA's airport-events JSON emits unencoded spaces inside query parameters (e.g. title=ATCSCC ADVZY 063...).
+            encoded_query = urllib.parse.urlencode(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+            clean = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", encoded_query, ""))
             if clean in seen:
                 continue
             seen.add(clean)

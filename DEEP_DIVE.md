@@ -35,7 +35,29 @@
 - **Self-rejecting disclaimer (`ClaimGrounderVerifier.java`):** Verbatim `EU 2026/2202` boilerplate (`EUR 250/400/600`, `5h`, `2h`) previously triggered rejections on US flights. Tightened to whitelist only the exact statutory sentence while keeping payout-guarantee checks active on the unstripped text.
 - **Cruise overflight noise (`AdsbLolTrafficClient.java`):** Excluded `alt_baro > 10,000 ft` so 20 nm proximity counts exclude 35,000 ft en-route traffic. Fixed stale `"OpenSky"` label in `ProvenanceEdgeController.java`.
 
-## 6. Empirical Results (Updated After Live GitHub Actions Runs)
-- *First live `airspace-archive.yml` run:* Pending push/dispatch in this session (results appended below once executed).
-- *First live `bts-backtest.yml` (`2026_7` PREZIP) run:* Pending push/dispatch in this session (results appended below once executed).
-- *First live `live-eval.yml` (`gpt-6-luna`) run:* Pending `OPENAI_API_KEY` secret supply by owner.
+## 6. Empirical Results (Measured Live on GitHub Actions, `2026-12-18`)
+
+### A. First Live Archive Bundle — Release `archive-2026-12-18` (Run `50341657578`)
+- **Result:** `completed / success` — `6 / 7` captures succeeded, verified offline with `scripts/verify_archive_bundle.py --ca-file ... --untrusted ...` (**FreeTSA RFC 3161 `.tsr` = `4,662` bytes, `slot_stamped: true`, `stamped: true`, skew <= 60m**).
+- **Merkle root:** `4ad87a660a5f3dcbc88cfec54722aee1cbd62f59216572ead47503137c194a0d`
+- **Slot chain head (`1646Z`):** `d2bfab62ba446f0a8b7d61fc5bf031ffce3a7586206c00bc700496da2165d046`
+- **Captured sizes:** `faa_nas_status` (`3,038 B` XML / `997 B` gz), `faa_nas_events` (`10,636 B` JSON / `2,846 B` gz), `faa_atcscc_list` (`35,072 B` real `Database Results` HTML / `5,351 B` gz), `faa_atcscc_ops_plan` (`5,337 B` HTML / `2,132 B` gz), `noaa_sigmet_active` (`106,012 B` JSON / `20,665 B` gz), `noaa_metar_bulk` (`260,362 B` csv.gz).
+- **Real production bug caught immediately:** `faa_atcscc_adv_63` failed with `InvalidURL: URL can't contain control characters` because FAA's `airport-events` JSON embeds unencoded spaces in `advisoryUrl` (`title=ATCSCC ADVZY 063...`). Fixed via `urlencode(parse_qsl(...))` in `extract_event_advisory_urls()`.
+
+### B. First Real US DOT/BTS + IEM `skyc1..4` Causal Calibration (`2026-07`, Split `2026-07-16`, Run `50341706125`)
+- **Dataset scope:** `21,364` delayed test flights cleanly evaluated (`0` dep-time fallbacks for dest arrival!). `79,558` delayed test rows had causes across mapped hubs (`106,064` skipped unmapped non-top-67 airports; `58,194` missing METAR because only 20 IEM stations were pulled). Train split: `16` UTC days, `1,608` zero-hour-inclusive `p10` buckets.
+
+| View | TP | FP | FN | TN | Precision | Recall | F1 | False-Clear Rate |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Weather OR NAS** | `4,202` | `1,934` | `7,520` | `7,708` | `0.6848` | `0.3585` | `0.4706` | **`0.4938` (49.4%!)** |
+| **Extreme Weather only** | `667` | `5,469` | `353` | `14,875` | `0.1087` | `0.6539` | `0.1864` | **`0.0232` (2.3%)** |
+| **Clean Weather vs Carrier-only** | `667` | `544` | `353` | `2,194` | `0.5508` | `0.6539` | `0.5979` | **`0.1386` (13.9%)** |
+
+- **Ambiguity buckets:** `LateAircraftDelay`-only under clear terminal METAR = `1,810` (severe = `484`); `NASDelay`-only under clear terminal METAR = `2,640` (severe = `1,501`).
+- **What this proves empirically (anti-harm result!):**
+  - Terminal METARs alone **cannot** safely accuse an airline of fabricating an ATC/weather delay: clear terminal METARs were wrong **`49.4%`** of the time on `Weather + NAS` and **`13.9%`** of the time even restricting strictly to pure `WeatherDelay` vs pure `CarrierDelay` (though only `2.3%` on `Extreme Weather` vs *all* other delays).
+  - Exact next scientific hypothesis: join historical **`FAA ATCSCC` advisories** (`2020-07-01+`) + `noaa_sigmet_active` archive to quantify how much of that `49.4%` false-clear gap closes!
+
+### C. Pending External Input
+- *Live `live-eval.yml` (`gpt-6-luna`):* Pending capped `OPENAI_API_KEY` repository secret supplied by owner.
+- *Field interviews (`0/10` travelers, `0/5` operators):* UI/B2B expansion remains frozen until completed.

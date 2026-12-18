@@ -95,12 +95,14 @@ class ArchiveAirspaceTests(unittest.TestCase):
     def test_extract_event_advisory_urls_rejects_untrusted_hosts(self) -> None:
         raw = json.dumps([
             {"groundStop": {"advisoryUrl": "https://evil.example/adv/bad"}},
-            {"groundDelay": {"advisoryUrl": "https://www.fly.faa.gov/adv/adv_otherdis.jsp?advn=63&adv_date=12182026"}},
+            {"groundDelay": {"advisoryUrl": "https://www.fly.faa.gov/adv/adv_otherdis.jsp?advn=63&adv_date=12182026&title=ATCSCC ADVZY 063 ASE/ZDV"}},
             {"groundDelay": {"advisoryUrl": "http://www.fly.faa.gov/adv/adv_otherdis.jsp?advn=64&adv_date=12182026"}},
         ]).encode("utf-8")
         urls = extract_event_advisory_urls(raw)
         self.assertEqual(len(urls), 1)
         self.assertEqual(urls[0][0], "faa_atcscc_adv_63")
+        self.assertNotIn(" ", urls[0][1])
+        self.assertIn("ATCSCC+ADVZY+063", urls[0][1])
 
     def test_verifier_rejects_tampered_artifact_and_broken_slot_chain(self) -> None:
         def ok_fetcher(name: str, url: str, ext: str) -> FetchResult:
