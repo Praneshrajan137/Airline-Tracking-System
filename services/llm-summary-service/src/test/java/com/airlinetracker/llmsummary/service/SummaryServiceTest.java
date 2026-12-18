@@ -335,4 +335,50 @@ class SummaryServiceTest {
         assertThat(appended.getPreviousEvidenceHash()).isEqualTo("a".repeat(64));
         assertThat(appended.getEd25519Signature()).isNotBlank();
     }
+
+    @Test
+    @DisplayName("Normalizes sub-millisecond timestamps so PostgreSQL TIMESTAMP(6) readback verifies cleanly")
+    void testProcessTelemetryEvent_PostgresMicrosecondReadbackStillVerifies() {
+        EvidenceSnapshotRepository evidenceRepo = mock(EvidenceSnapshotRepository.class);
+        EvidenceStreamRegistry streamRegistry = new EvidenceStreamRegistry();
+        EvidenceSigner signer = new EvidenceSigner();
+        CanonicalJsonHasher hasher = new CanonicalJsonHasher();
+        SummaryService ledgerService = new SummaryService(
+                openAIClient, repository, evidenceRepo,
+                new DisruptionRuleEngine(), hasher, streamRegistry, signer);
+
+        when(repository.findByFaFlightId(testFlightData.getFaFlightId())).thenReturn(Optional.empty());
+        when(evidenceRepo.findFirstByFaFlightIdOrderBySequenceNoDesc(testFlightData.getFaFlightId()))
+                .thenReturn(Optional.empty());
+        when(repository.saveAndFlush(any(FlightSummary.class))).thenAnswer(inv -> {
+            FlightSummary s = inv.getArgument(0);
+            s.setGeneratedAt(Instant.parse("2026-12-18T10:05:00Z"));
+            return s;
+        });
+        // Simulate PostgreSQL TIMESTAMP(6) truncating sub-microsecond nanos during persistence/readback
+        when(evidenceRepo.saveAndFlush(any(EvidenceSnapshot.class))).thenAnswer(inv -> {
+            EvidenceSnapshot s = inv.getArgument(0);
+            if (s.getSourceCheckedAt() != null) {
+                s.setSourceCheckedAt(s.getSourceCheckedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+            }
+            return s;
+        });
+        when(openAIClient.generateGroundedBrief(any(), any())).thenReturn(GroundedBrief.builder()
+                .headline("UAL123 Precision Test")
+                .plainSummary("UAL123 timestamp precision verified.")
+                .verificationStatus("VERIFIED_ALL_CLAIMS")
+                .build());
+
+        testFlightData.setCheckedAt(Instant.parse("2026-12-18T14:51:01.123456789Z"));
+        var receipt = ledgerService.processDirectAudit(DisruptionTelemetryEvent.builder()
+                .flight(testFlightData)
+                .eventCreatedAt(Instant.parse("2026-12-18T14:51:01.987654321Z"))
+                .build());
+
+        var verified = signer.verifyReceipt(receipt, hasher);
+        assertThat(verified.isValid()).isTrue();
+        assertThat(verified.isSha256Matches()).isTrue();
+        assertThat(verified.isSignatureValid()).isTrue();
+        assertThat(verified.isTrustedSigner()).isTrue();
+    }
 }

@@ -14,6 +14,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -103,7 +104,7 @@ public class OpenSkyTrafficClient {
         }
 
         Instant depAnchor = scheduledOut != null ? scheduledOut : actualOut;
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         if (depAnchor == null || depAnchor.isAfter(now.minus(Duration.ofMinutes(15)))
                 || depAnchor.isBefore(now.minus(Duration.ofDays(30)))) {
             return unavailableCohort(origin, dest, depAnchor, null, "OUT_OF_RANGE");

@@ -136,7 +136,7 @@ public class ProvenanceEdgeController {
         Optional<AirportCatalog.AirportInfo> originInfo = AirportCatalog.findByCode(originIcao);
         Optional<AirportCatalog.AirportInfo> destInfo = AirportCatalog.findByCode(destIcao);
 
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         String faFlightId = ident + "-DIRECT-" + now.toEpochMilli();
         String status = request.getStatus() != null && !request.getStatus().isBlank()
                 ? request.getStatus().trim()

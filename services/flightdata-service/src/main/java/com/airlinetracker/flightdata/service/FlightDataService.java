@@ -174,7 +174,7 @@ public class FlightDataService {
                     apiDurationTimer.record(() -> flightAwareClient.getFlightsByIdent(normalizedIdent).block()));
             if (flights == null || flights.isEmpty()) throw new FlightNotFoundException(normalizedIdent);
 
-            Instant checkedAt = Instant.now();
+            Instant checkedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
             for (FlightData flight : flights) {
                 if (flight.getCheckedAt() == null) flight.setCheckedAt(checkedAt);
                 if (flight.getDataSource() == null) flight.setDataSource("FlightAware AeroAPI");
@@ -275,7 +275,7 @@ public class FlightDataService {
                         .temporalAlignment(temporalAlignment)
                         .notes(notes)
                         .build())
-                .eventCreatedAt(Instant.now())
+                .eventCreatedAt(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS))
                 .airlineNoticeText(cleanNotice)
                 .weatherWindowHistory(weatherResult.windowHistory())
                 .peerTraffic(peerTraffic)

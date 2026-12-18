@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -99,7 +100,7 @@ public class FaaNasStatusClient {
         if (demoMode) {
             return Optional.empty();
         }
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         CachedNasSnapshot cached = cachedSnapshot.get();
         if (cached != null && now.isBefore(cached.expiresAt())) {
             return Optional.of(cached.snapshot());

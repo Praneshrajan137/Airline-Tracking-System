@@ -13,6 +13,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -144,7 +145,7 @@ public class AviationWeatherClient {
 
         List<String> ids = List.of(origin, dest).stream().filter(Objects::nonNull).distinct().toList();
         String cacheKey = "HAZ|" + String.join(",", ids);
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         CachedHazardsPayload cached = hazardCache.get(cacheKey);
         if (cached != null && now.isBefore(cached.expiresAt())) {
             return cached.hazards();
@@ -294,7 +295,7 @@ public class AviationWeatherClient {
 
     private Map<String, List<WeatherObservation>> fetchOrCacheMetars(List<String> ids, Integer hours) {
         String cacheKey = String.join(",", ids) + "|h=" + (hours == null ? "latest" : hours);
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         CachedMetarPayload cached = metarCache.get(cacheKey);
         if (cached != null && now.isBefore(cached.expiresAt())) {
             return cached.byAirport();

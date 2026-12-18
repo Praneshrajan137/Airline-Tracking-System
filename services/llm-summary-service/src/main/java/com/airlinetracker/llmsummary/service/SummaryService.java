@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -118,6 +119,12 @@ public class SummaryService {
             Optional<FlightSummary> existingSummary,
             Optional<EvidenceSnapshot> previousSnapshot) {
         FlightData flightData = event.getFlight();
+        if (flightData.getCheckedAt() != null) {
+            flightData.setCheckedAt(flightData.getCheckedAt().truncatedTo(ChronoUnit.MILLIS));
+        }
+        if (event.getEventCreatedAt() != null) {
+            event.setEventCreatedAt(event.getEventCreatedAt().truncatedTo(ChronoUnit.MILLIS));
+        }
         RuleEvaluation evaluation = ruleEngine.evaluate(event);
         CanonicalJsonHasher.CanonicalEvidence canonical =
                 hasher.hashEvidence(event, evaluation, flightData.getCheckedAt());
@@ -168,7 +175,8 @@ public class SummaryService {
         if (existingSummary.isEmpty()
                 || flightData.getCheckedAt() == null
                 || existingSummary.get().getSourceCheckedAt() == null
-                || flightData.getCheckedAt().isAfter(existingSummary.get().getSourceCheckedAt())) {
+                || flightData.getCheckedAt().truncatedTo(ChronoUnit.MILLIS)
+                        .isAfter(existingSummary.get().getSourceCheckedAt().truncatedTo(ChronoUnit.MILLIS))) {
             return false;
         }
         if (previousSnapshot.isEmpty()) {
