@@ -18,7 +18,7 @@ import java.io.Serializable;
 public class TelemetryCoverageFlags implements Serializable {
     private static final long serialVersionUID = 1L;
 
-    /** US_FAA_COVERED, NON_US_NO_FAA_FEED, FAA_FEED_UNAVAILABLE, or DEMO_FIXTURE. */
+    /** US_FAA_COVERED, US_FAA_ARCHIVED_VERIFIED, US_FAA_PAST_UNARCHIVED, NON_US_NO_FAA_FEED, FAA_FEED_UNAVAILABLE, or DEMO_FIXTURE. */
     @JsonProperty("faa_nas_coverage")
     private String faaNasCoverage;
 

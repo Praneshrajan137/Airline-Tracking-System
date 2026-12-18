@@ -94,6 +94,7 @@ public class DisruptionRuleEngine {
             return "NAS_OR_SEVERE_WX_PRESENT";
         }
         boolean faaCovered = coverage != null && ("US_FAA_COVERED".equals(coverage.getFaaNasCoverage())
+                || "US_FAA_ARCHIVED_VERIFIED".equals(coverage.getFaaNasCoverage())
                 || "DEMO_FIXTURE".equals(coverage.getFaaNasCoverage()));
         boolean weatherReady = isWeatherPresent(originWx) && isWeatherPresent(destWx);
         boolean temporalMismatch = (coverage != null && "CURRENT_ONLY_CAVEAT".equals(coverage.getTemporalAlignment()))
@@ -112,6 +113,9 @@ public class DisruptionRuleEngine {
         if ("INCONCLUSIVE_COVERAGE".equals(corroboration)) {
             if (coverage != null && "CURRENT_ONLY_CAVEAT".equals(coverage.getTemporalAlignment())) {
                 return "Only current METAR outside the historical flight window was available; delay cause cannot be inferred as clear-weather controllable.";
+            }
+            if (coverage != null && "US_FAA_PAST_UNARCHIVED".equals(coverage.getFaaNasCoverage())) {
+                return "Flight window occurred >20 minutes ago and no archived FAA NAS heartbeat covers that interval; past ATC ground stops cannot be ruled out from live feeds alone.";
             }
             String faa = coverage != null ? coverage.getFaaNasCoverage() : "UNKNOWN";
             String wx = coverage != null ? coverage.getWeatherCoverage() : "UNKNOWN";

@@ -215,11 +215,13 @@ public class FlightDataService {
                 flightData.getIdent(), origin, destination);
         List<com.airlinetracker.contracts.NasDelayProgram> mergedNasPrograms = mergeArchivedNasPrograms(
                 nasResult, origin, destination, origStart, destEnd != null ? destEnd : origEnd);
+        String effectiveFaaCoverage = resolveEffectiveFaaCoverage(
+                nasResult.coverageStatus(), origStart, origEnd, destStart, destEnd);
 
         String weatherCoverage = summarizeWeatherCoverage(originWeather, destinationWeather);
         String temporalAlignment = summarizeTemporalAlignment(
-                originWeather, destinationWeather, nasResult.coverageStatus());
-        String notes = buildCoverageNotes(nasResult.coverageStatus(), weatherCoverage, temporalAlignment);
+                originWeather, destinationWeather, effectiveFaaCoverage);
+        String notes = buildCoverageNotes(effectiveFaaCoverage, weatherCoverage, temporalAlignment);
 
         String cleanNotice = (airlineNotice == null || airlineNotice.isBlank()) ? null : airlineNotice.trim();
 
@@ -229,7 +231,7 @@ public class FlightDataService {
                 .destinationWeather(destinationWeather)
                 .nasPrograms(mergedNasPrograms)
                 .coverageFlags(TelemetryCoverageFlags.builder()
-                        .faaNasCoverage(nasResult.coverageStatus())
+                        .faaNasCoverage(effectiveFaaCoverage)
                         .weatherCoverage(weatherCoverage)
                         .temporalAlignment(temporalAlignment)
                         .notes(notes)
@@ -319,6 +321,36 @@ public class FlightDataService {
         return new ArrayList<>(combined.values());
     }
 
+    private String resolveEffectiveFaaCoverage(
+            String rawFaaCoverage,
+            Instant origStart,
+            Instant origEnd,
+            Instant destStart,
+            Instant destEnd) {
+        if (!"US_FAA_COVERED".equals(rawFaaCoverage)) {
+            return rawFaaCoverage;
+        }
+        Instant pastCutoff = Instant.now().minus(Duration.ofMinutes(20));
+        Instant depEnd = origEnd != null ? origEnd : origStart;
+        Instant arrEnd = destEnd != null ? destEnd : destStart;
+        boolean pastWindow = (depEnd != null && depEnd.isBefore(pastCutoff))
+                || (arrEnd != null && arrEnd.isBefore(pastCutoff));
+        if (!pastWindow) {
+            return rawFaaCoverage;
+        }
+        Instant windowStart = origStart != null ? origStart : destStart;
+        Instant windowEnd = arrEnd != null ? arrEnd : depEnd;
+        if (archiveService != null && windowStart != null && windowEnd != null) {
+            boolean covered = archiveService.hasArchiveCoverage(
+                    windowStart.minus(Duration.ofMinutes(30)),
+                    windowEnd.plus(Duration.ofMinutes(15)));
+            if (covered) {
+                return "US_FAA_ARCHIVED_VERIFIED";
+            }
+        }
+        return "US_FAA_PAST_UNARCHIVED";
+    }
+
     private static WeatherObservation lookupWeather(Map<String, WeatherObservation> map, String code) {
         if (code == null || code.isBlank()) return null;
         String upper = code.trim().toUpperCase(Locale.ROOT);
@@ -358,6 +390,9 @@ public class FlightDataService {
         if ("NON_US_NO_FAA_FEED".equals(faaCoverage)) {
             return "Route includes non-US airspace; FAA NAS ground-program feed does not cover non-US airports.";
         }
+        if ("US_FAA_PAST_UNARCHIVED".equals(faaCoverage)) {
+            return "Flight window ended >20m ago with no archived FAA NAS heartbeat covering that interval; past ATC ground programs cannot be ruled out from live feeds alone.";
+        }
         if ("FAA_FEED_UNAVAILABLE".equals(faaCoverage) || "UNAVAILABLE".equals(weatherCoverage) || "PARTIAL".equals(weatherCoverage)) {
             return "One or more open telemetry feeds were unavailable or partial at check time.";
         }
@@ -366,6 +401,9 @@ public class FlightDataService {
         }
         if ("DEMO_FIXTURE".equals(faaCoverage)) {
             return "Demo profile uses local sample telemetry; no external aviation feeds were contacted.";
+        }
+        if ("US_FAA_ARCHIVED_VERIFIED".equals(faaCoverage)) {
+            return "Archived FAA NAS heartbeats and time-aligned terminal METARs cover the historical flight window.";
         }
         return "Terminal METAR window and FAA NAS airport status captured for origin and destination.";
     }

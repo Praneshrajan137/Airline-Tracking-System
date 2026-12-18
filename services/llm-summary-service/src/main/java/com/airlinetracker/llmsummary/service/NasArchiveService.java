@@ -1,9 +1,11 @@
 package com.airlinetracker.llmsummary.service;
 
 import com.airlinetracker.contracts.NasDelayProgram;
+import com.airlinetracker.llmsummary.entity.NasArchiveHeartbeat;
 import com.airlinetracker.llmsummary.entity.NasArchiveSnapshot;
+import com.airlinetracker.llmsummary.repository.NasArchiveHeartbeatRepository;
 import com.airlinetracker.llmsummary.repository.NasArchiveSnapshotRepository;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -14,24 +16,50 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Persists and queries historical FAA NAS delay/ground-stop snapshots so transient ATC disruptions
- * remain verifiable after live FAA feeds clear.
+ * Persists and queries historical FAA NAS delay/ground-stop snapshots and poll heartbeats
+ * so post-flight audits can distinguish verified-clear windows from unarchived gaps.
  */
 @Service
-@RequiredArgsConstructor
 public class NasArchiveService {
     private final NasArchiveSnapshotRepository repository;
+    private final NasArchiveHeartbeatRepository heartbeatRepository;
+
+    @Autowired
+    public NasArchiveService(
+            NasArchiveSnapshotRepository repository,
+            NasArchiveHeartbeatRepository heartbeatRepository) {
+        this.repository = repository;
+        this.heartbeatRepository = heartbeatRepository;
+    }
+
+    public NasArchiveService(NasArchiveSnapshotRepository repository) {
+        this(repository, null);
+    }
 
     @Transactional
     public int archiveSnapshot(String rawXmlSha256, Instant capturedAt, List<NasDelayProgram> programs) {
-        if (rawXmlSha256 == null || rawXmlSha256.isBlank() || programs == null || programs.isEmpty()) {
-            return 0;
-        }
-        if (repository.existsByRawXmlSha256(rawXmlSha256)) {
+        if (rawXmlSha256 == null || rawXmlSha256.isBlank()) {
             return 0;
         }
         Instant timestamp = capturedAt != null ? capturedAt : Instant.now();
-        List<NasArchiveSnapshot> entities = programs.stream()
+        List<NasDelayProgram> safePrograms = programs == null ? List.of() : programs;
+
+        if (heartbeatRepository != null) {
+            int commercialCount = (int) safePrograms.stream()
+                    .filter(p -> p.getCommercialImpact() == null || Boolean.TRUE.equals(p.getCommercialImpact()))
+                    .count();
+            heartbeatRepository.save(NasArchiveHeartbeat.builder()
+                    .rawXmlSha256(rawXmlSha256)
+                    .capturedAt(timestamp)
+                    .programCount(safePrograms.size())
+                    .commercialProgramCount(commercialCount)
+                    .build());
+        }
+
+        if (safePrograms.isEmpty() || repository.existsByRawXmlSha256(rawXmlSha256)) {
+            return 0;
+        }
+        List<NasArchiveSnapshot> entities = safePrograms.stream()
                 .filter(p -> p.getAirportCode() != null && !p.getAirportCode().isBlank())
                 .map(p -> NasArchiveSnapshot.builder()
                         .airportCode(p.getAirportCode().trim().toUpperCase(Locale.ROOT))
@@ -48,6 +76,13 @@ public class NasArchiveService {
                 .toList();
         repository.saveAll(entities);
         return entities.size();
+    }
+
+    public long countHeartbeats(Instant start, Instant end) {
+        if (heartbeatRepository == null || start == null || end == null) {
+            return 0L;
+        }
+        return heartbeatRepository.countByCapturedAtBetween(start, end);
     }
 
     public List<NasDelayProgram> queryWindow(List<String> airportLids, Instant start, Instant end) {
@@ -83,7 +118,7 @@ public class NasArchiveService {
     }
 
     private static String nonNullOr(String value, String fallback) {
-        return value == null || value.isBlank() ? fallback : value;
+        return value == null || value.isBlank() ? fallback : value.trim();
     }
 
     private static String truncate(String value, int max) {

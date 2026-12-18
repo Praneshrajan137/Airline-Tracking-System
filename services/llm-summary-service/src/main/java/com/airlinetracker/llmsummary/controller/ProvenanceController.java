@@ -67,4 +67,15 @@ public class ProvenanceController {
             @RequestParam Instant end) {
         return nasArchiveService.queryWindow(airports, start, end);
     }
+
+    @GetMapping("/archive/nas/coverage")
+    public Map<String, Object> queryNasArchiveCoverage(
+            @RequestParam Instant start,
+            @RequestParam Instant end) {
+        long heartbeats = nasArchiveService.countHeartbeats(start, end);
+        return Map.of(
+                "covered", heartbeats > 0L,
+                "heartbeat_count", heartbeats
+        );
+    }
 }

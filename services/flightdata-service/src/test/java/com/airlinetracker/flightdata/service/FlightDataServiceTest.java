@@ -301,5 +301,43 @@ class FlightDataServiceTest {
         assertThat(meterRegistry.counter("flight_stale_fallbacks", "service", "flightdata-service").count())
                 .isEqualTo(1.0);
     }
+
+    @Test
+    void marksPastUsFlightUnarchivedWhenNoNasHeartbeatCoversWindowAndArchivedWhenCovered() {
+        AviationWeatherClient weatherMock = mock(AviationWeatherClient.class);
+        FaaNasStatusClient nasMock = mock(FaaNasStatusClient.class);
+        TelemetryArchiveService archiveMock = mock(TelemetryArchiveService.class);
+
+        FlightDataService service = new FlightDataService(
+                flightAwareClient, weatherMock, nasMock, kafkaTemplate,
+                meterRegistry, circuitBreakerRegistry, null, archiveMock);
+
+        Instant schedOut = Instant.now().minusSeconds(4 * 3600L);
+        Instant actualOut = Instant.now().minusSeconds(2 * 3600L);
+        FlightData pastFlight = FlightData.builder()
+                .faFlightId("DAL777-PAST")
+                .ident("DAL777")
+                .status("Delayed")
+                .origin("KATL")
+                .destination("KJFK")
+                .scheduledOut(schedOut)
+                .actualOut(actualOut)
+                .scheduledIn(schedOut.plusSeconds(7200))
+                .actualIn(actualOut.plusSeconds(7200))
+                .build();
+
+        when(weatherMock.getObservationsForWindow(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AviationWeatherClient.WeatherQueryResult(java.util.Map.of(), List.of(), true));
+        when(nasMock.checkAirports("DAL777", "KATL", "KJFK"))
+                .thenReturn(new FaaNasStatusClient.NasQueryResult(List.of(), "US_FAA_COVERED"));
+        when(archiveMock.queryArchivedPrograms(any(), any(), any(), any())).thenReturn(List.of());
+        when(archiveMock.hasArchiveCoverage(any(), any())).thenReturn(false).thenReturn(true);
+
+        DisruptionTelemetryEvent unarchived = service.buildTelemetryEvent(pastFlight, "Delayed due to ATC");
+        assertThat(unarchived.getCoverageFlags().getFaaNasCoverage()).isEqualTo("US_FAA_PAST_UNARCHIVED");
+
+        DisruptionTelemetryEvent archived = service.buildTelemetryEvent(pastFlight, "Delayed due to ATC");
+        assertThat(archived.getCoverageFlags().getFaaNasCoverage()).isEqualTo("US_FAA_ARCHIVED_VERIFIED");
+    }
 }
 

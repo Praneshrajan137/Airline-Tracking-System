@@ -15,11 +15,12 @@ import org.springframework.web.client.RestClient;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
- * Periodically archives ephemeral FAA NAS XML snapshots into durable provenance storage
- * and retrieves archived programs overlapping historical flight windows.
+ * Periodically archives ephemeral FAA NAS XML snapshots (including 0-program clear-sky heartbeats)
+ * into durable provenance storage and retrieves archived programs/coverage for historical flight windows.
  */
 @Slf4j
 @Service
@@ -35,8 +36,12 @@ public class TelemetryArchiveService {
             FaaNasStatusClient nasClient,
             @Value("${summary.service.base-url:http://localhost:8082}") String summaryBaseUrl,
             @Value("${telemetry.archive.enabled:false}") boolean archiveEnabled) {
+        this(nasClient, RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build(), archiveEnabled);
+    }
+
+    public TelemetryArchiveService(FaaNasStatusClient nasClient, RestClient restClient, boolean archiveEnabled) {
         this.nasClient = nasClient;
-        this.restClient = RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build();
+        this.restClient = restClient;
         this.archiveEnabled = archiveEnabled;
     }
 
@@ -44,7 +49,7 @@ public class TelemetryArchiveService {
     public void capturePeriodicNasSnapshot() {
         if (!archiveEnabled) return;
         Optional<FaaNasStatusClient.RawNasSnapshot> snapshot = nasClient.fetchSnapshot();
-        if (snapshot.isEmpty() || snapshot.get().allPrograms().isEmpty()) return;
+        if (snapshot.isEmpty()) return;
         try {
             var payload = new ArchiveIngestPayload(
                     snapshot.get().rawXmlSha256(),
@@ -58,6 +63,23 @@ public class TelemetryArchiveService {
                     .toBodilessEntity();
         } catch (Exception exception) {
             log.debug("Periodic FAA NAS archival skipped ({})", exception.getClass().getSimpleName());
+        }
+    }
+
+    public boolean hasArchiveCoverage(Instant start, Instant end) {
+        if (start == null || end == null) return false;
+        try {
+            Map<String, Object> result = restClient.get()
+                    .uri(uriBuilder -> uriBuilder.path("/api/v1/archive/nas/coverage")
+                            .queryParam("start", start.toString())
+                            .queryParam("end", end.toString())
+                            .build())
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            return result != null && Boolean.TRUE.equals(result.get("covered"));
+        } catch (Exception exception) {
+            log.debug("Historical NAS coverage lookup failed ({})", exception.getClass().getSimpleName());
+            return false;
         }
     }
 

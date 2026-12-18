@@ -136,6 +136,41 @@ class DisruptionRuleEngineTest {
         assertThat(zrhEval.getEu261Signal()).isEqualTo("ELIGIBLE_SIGNAL_250");
     }
 
+    @Test
+    void blocksFalseClearSkyAccusationWhenPastWindowLacksNasArchiveHeartbeat() {
+        Instant base = Instant.parse("2026-12-18T06:00:00Z");
+        DisruptionTelemetryEvent event = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("DAL777-UNARCHIVED")
+                        .ident("DAL777")
+                        .status("Delayed")
+                        .origin("KATL")
+                        .destination("KJFK")
+                        .scheduledOut(base)
+                        .actualOut(base.plusSeconds(190 * 60L))
+                        .build())
+                .originWeather(WeatherObservation.builder().airportCode("KATL").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .destinationWeather(WeatherObservation.builder().airportCode("KJFK").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .nasPrograms(List.of())
+                .coverageFlags(TelemetryCoverageFlags.builder()
+                        .faaNasCoverage("US_FAA_PAST_UNARCHIVED")
+                        .weatherCoverage("METAR_AVAILABLE")
+                        .temporalAlignment("FLIGHT_WINDOW_MATCHED")
+                        .build())
+                .airlineNoticeText("Delayed due to ATC ground stop at JFK.")
+                .build();
+
+        RuleEvaluation unarchivedEval = engine.evaluate(event);
+        assertThat(unarchivedEval.getCorroborationStatus()).isEqualTo("INCONCLUSIVE_COVERAGE");
+        assertThat(unarchivedEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_INCONCLUSIVE_COVERAGE");
+        assertThat(unarchivedEval.getCoverageCaveat()).contains("no archived FAA NAS heartbeat");
+
+        event.getCoverageFlags().setFaaNasCoverage("US_FAA_ARCHIVED_VERIFIED");
+        RuleEvaluation archivedEval = engine.evaluate(event);
+        assertThat(archivedEval.getCorroborationStatus()).isEqualTo("LOCAL_WX_CLEAR_NO_NAS");
+        assertThat(archivedEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_UNCORROBORATED_LOCAL_CLEAR");
+    }
+
     private static DisruptionTelemetryEvent euOutboundFlight(
             String ident, String origin, String dest, Instant base, int arrDelayMin) {
         return DisruptionTelemetryEvent.builder()
