@@ -8,17 +8,24 @@ import com.airlinetracker.flightdata.exception.RateLimitUnavailableException;
 import com.airlinetracker.flightdata.exception.SummaryEventUnavailableException;
 import com.airlinetracker.flightdata.service.AmbiguousFlightException;
 import com.airlinetracker.flightdata.service.FlightDataService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Slf4j
@@ -28,6 +35,8 @@ import java.util.Map;
 @Validated
 public class FlightController {
     private static final String FLIGHT_IDENT_PATTERN = "^[A-Za-z]{2,3}\\d{1,4}$";
+    private static final int MAX_RETRY_BODY_BYTES = 16_384;
+    private static final ObjectMapper JSON = new ObjectMapper();
     private final FlightDataService flightDataService;
 
     /** Candidate search. A flight number may identify multiple dates or legs. */
@@ -48,17 +57,17 @@ public class FlightController {
                 .orElseThrow(() -> new FlightNotFoundException(faFlightId));
     }
 
-    /** Re-publish the selected instance if its asynchronous summary did not arrive, optionally with an airline excuse. */
+    /** Re-publish the selected instance cleanly across empty, form-encoded, and JSON callers (including RestTemplate null-body POST). */
     @PostMapping("/{ident}/instance/{faFlightId}/summary/retry")
     public ResponseEntity<Map<String, String>> retrySummary(
             @PathVariable @NotBlank @Pattern(regexp = FLIGHT_IDENT_PATTERN) String ident,
             @PathVariable @NotBlank String faFlightId,
-            @RequestBody(required = false) SummaryRetryRequest body) {
+            HttpServletRequest request) {
+        String notice = extractAirlineNotice(request);
         FlightData selected = flightDataService.getFlightsByIdent(ident.toUpperCase()).stream()
                 .filter(flight -> faFlightId.equals(flight.getFaFlightId()))
                 .findFirst()
                 .orElseThrow(() -> new FlightNotFoundException(faFlightId));
-        String notice = body != null ? body.getAirlineNotice() : null;
         if (notice != null && !notice.isBlank()) {
             flightDataService.requestSummary(selected, notice);
         } else {
@@ -66,6 +75,38 @@ public class FlightController {
         }
         return ResponseEntity.accepted().body(Map.of(
                 "status", "queued", "fa_flight_id", selected.getFaFlightId()));
+    }
+
+    private static String extractAirlineNotice(HttpServletRequest request) {
+        String param = request.getParameter("airline_notice");
+        byte[] raw;
+        try {
+            raw = request.getInputStream().readNBytes(MAX_RETRY_BODY_BYTES + 1);
+        } catch (IOException ex) {
+            return param;
+        }
+        if (raw.length > MAX_RETRY_BODY_BYTES) {
+            throw new IllegalArgumentException("Retry payload exceeds maximum allowed size.");
+        }
+        if (raw.length == 0) {
+            return param;
+        }
+        String text = new String(raw, StandardCharsets.UTF_8).trim();
+        if (text.isEmpty()) {
+            return param;
+        }
+        String contentType = request.getContentType();
+        boolean isJson = (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json"))
+                || text.startsWith("{");
+        if (!isJson) {
+            return param;
+        }
+        try {
+            SummaryRetryRequest parsed = JSON.readValue(text, SummaryRetryRequest.class);
+            return parsed != null ? parsed.getAirlineNotice() : param;
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Malformed JSON body for summary retry.", ex);
+        }
     }
 
     /** Legacy endpoint kept safe: it only succeeds when the ident has one match. */
@@ -110,6 +151,16 @@ public class FlightController {
     public ResponseEntity<ErrorResponse> handleCircuitOpen(CallNotPermittedException ex) {
         return error(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable",
                 "Flight data is temporarily unavailable. Please retry shortly.");
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ErrorResponse> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
+        return error(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported Media Type", ex.getMessage());
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class, IllegalArgumentException.class})
+    public ResponseEntity<ErrorResponse> handleUnreadableBody(Exception ex) {
+        return error(HttpStatus.BAD_REQUEST, "Malformed request body", "Request payload could not be parsed.");
     }
 
     @ExceptionHandler(Exception.class)

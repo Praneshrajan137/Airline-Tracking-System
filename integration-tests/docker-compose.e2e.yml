@@ -164,7 +164,7 @@ services:
       OPENAI_BASE_URL: http://wiremock:8080/v1
       OPENAI_API_KEY: test-key-openai
       OPENAI_MODEL: gpt-6-luna
-      OPENAI_MAX_TOKENS: 150
+      OPENAI_MAX_TOKENS: 650
       OPENAI_TEMPERATURE: 0.7
     ports:
       - "127.0.0.1:8082:8082"

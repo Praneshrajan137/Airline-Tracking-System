@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -82,6 +83,30 @@ class FlightControllerTest {
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.fa_flight_id").value("UAL123-one"));
         verify(flightDataService).requestSummary(selected);
+    }
+
+    @Test
+    void summaryRetryAcceptsEmptyFormUrlEncodedAndJsonExcusePayloads() throws Exception {
+        FlightData selected = flight("UAL123-one", "Delayed");
+        when(flightDataService.getFlightsByIdent("UAL123")).thenReturn(List.of(selected));
+
+        mockMvc.perform(post("/api/v1/flight/UAL123/instance/UAL123-one/summary/retry")
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.fa_flight_id").value("UAL123-one"));
+        verify(flightDataService).requestSummary(selected);
+
+        mockMvc.perform(post("/api/v1/flight/UAL123/instance/UAL123-one/summary/retry")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"airline_notice\":\"Crew scheduling issue\"}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.fa_flight_id").value("UAL123-one"));
+        verify(flightDataService).requestSummary(selected, "Crew scheduling issue");
+
+        mockMvc.perform(post("/api/v1/flight/UAL123/instance/UAL123-one/summary/retry")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{invalid-json"))
+                .andExpect(status().isBadRequest());
     }
 
     private FlightData flight(String id, String status) {
