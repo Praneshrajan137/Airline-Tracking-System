@@ -31,6 +31,9 @@ telemetry:
     enabled: ${TELEMETRY_ARCHIVE_ENABLED:true}
     interval-ms: ${TELEMETRY_ARCHIVE_INTERVAL_MS:300000}
 
+archive:
+  internal-token: ${ARCHIVE_INTERNAL_TOKEN:}
+
 b2b:
   api-key: ${B2B_API_KEY:}
   require-api-key: ${B2B_REQUIRE_API_KEY:true}

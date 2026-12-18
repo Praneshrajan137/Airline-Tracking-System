@@ -28,6 +28,7 @@ public class TelemetryArchiveService {
     private final FaaNasStatusClient nasClient;
     private final RestClient restClient;
     private final boolean archiveEnabled;
+    private final String archiveInternalToken;
 
     public record ArchiveIngestPayload(String rawXmlSha256, Instant capturedAt, List<NasDelayProgram> programs) {}
 
@@ -35,14 +36,25 @@ public class TelemetryArchiveService {
     public TelemetryArchiveService(
             FaaNasStatusClient nasClient,
             @Value("${summary.service.base-url:http://localhost:8082}") String summaryBaseUrl,
-            @Value("${telemetry.archive.enabled:false}") boolean archiveEnabled) {
-        this(nasClient, RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build(), archiveEnabled);
+            @Value("${telemetry.archive.enabled:false}") boolean archiveEnabled,
+            @Value("${archive.internal-token:}") String archiveInternalToken) {
+        this(nasClient, RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build(),
+                archiveEnabled, archiveInternalToken);
     }
 
     public TelemetryArchiveService(FaaNasStatusClient nasClient, RestClient restClient, boolean archiveEnabled) {
+        this(nasClient, restClient, archiveEnabled, "");
+    }
+
+    public TelemetryArchiveService(
+            FaaNasStatusClient nasClient,
+            RestClient restClient,
+            boolean archiveEnabled,
+            String archiveInternalToken) {
         this.nasClient = nasClient;
         this.restClient = restClient;
         this.archiveEnabled = archiveEnabled;
+        this.archiveInternalToken = archiveInternalToken == null ? "" : archiveInternalToken.trim();
     }
 
     @Scheduled(fixedDelayString = "${telemetry.archive.interval-ms:300000}")
@@ -55,12 +67,13 @@ public class TelemetryArchiveService {
                     snapshot.get().rawXmlSha256(),
                     snapshot.get().fetchedAt(),
                     snapshot.get().allPrograms());
-            restClient.post()
+            var req = restClient.post()
                     .uri("/api/v1/archive/nas")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(payload)
-                    .retrieve()
-                    .toBodilessEntity();
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (!archiveInternalToken.isEmpty()) {
+                req = req.header("X-Archive-Internal-Token", archiveInternalToken);
+            }
+            req.body(payload).retrieve().toBodilessEntity();
         } catch (Exception exception) {
             log.debug("Periodic FAA NAS archival skipped ({})", exception.getClass().getSimpleName());
         }

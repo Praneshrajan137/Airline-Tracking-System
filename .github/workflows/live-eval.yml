@@ -1,0 +1,66 @@
+name: Live LLM Grounding Eval (Manual, Capped)
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'OpenAI model ID for live grounding evaluation'
+        required: false
+        default: 'gpt-6-luna'
+
+permissions:
+  contents: read
+
+jobs:
+  live-eval:
+    name: Run LiveModelGroundingEvalTest against real OpenAI API
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Check OPENAI_API_KEY secret presence
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "${OPENAI_API_KEY}" ]; then
+            echo "::error::Add a capped OPENAI_API_KEY repository secret before running live-eval.yml."
+            exit 1
+          fi
+
+      - name: Execute LiveModelGroundingEvalTest
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ inputs.model }}
+        run: |
+          mvn -B -ntp -f pom.xml -pl services/llm-summary-service -am -Dtest=LiveModelGroundingEvalTest test
+
+      - name: Publish live scorecard to step summary
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path("services/llm-summary-service/target/live-eval-scorecard.json")
+          d = json.loads(p.read_text(encoding="utf-8"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write(f"### Live LLM Grounding Scorecard (`{d['model']}`)\n\n")
+              s.write(f"- Executed at: `{d['executed_at']}`\n")
+              s.write(f"- Verified all claims: `{d['verified_all_claims']}` / `{d['total_cases']}`\n")
+              s.write(f"- Deterministic fallbacks: `{d['fallback_deterministic']}` / `{d['total_cases']}`\n\n")
+              s.write("| Case | Status | Verdict | Violations |\n| :--- | :--- | :--- | :--- |\n")
+              for cid, info in d["cases"].items():
+                  s.write(f"| `{cid}` | `{info['verification_status']}` | `{info['contradiction_verdict']}` | `{info['violations']}` |\n")
+          PY
+
+      - name: Upload live-eval-scorecard.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-eval-scorecard-${{ inputs.model }}
+          path: services/llm-summary-service/target/live-eval-scorecard.json

@@ -212,6 +212,23 @@ class EvidenceSignerTest {
         assertThat(downgrade.isValid()).isFalse();
         assertThat(downgrade.isSignatureValid()).isFalse();
 
+        // Stripping brief payload from a v3 receipt MUST fail closed (never pass with briefHashMatches=true)
+        receipt.setBriefHash(briefHash);
+        receipt.setEnvelopeVersion(EvidenceSigner.ENVELOPE_V3);
+        receipt.setBrief(null);
+        ProvenanceVerificationResult strippedBrief = signer.verifyReceipt(receipt, hasher);
+        assertThat(strippedBrief.isValid()).isFalse();
+        assertThat(strippedBrief.getBriefHashMatches()).isFalse();
+        assertThat(strippedBrief.getDiagnostic()).contains("stripped");
+
+        // Mismatched signer_key_id MUST fail closed even when signature bytes are valid
+        receipt.setBrief(brief);
+        receipt.setSignerKeyId("ed25519-0000000000000000");
+        ProvenanceVerificationResult wrongKeyId = signer.verifyReceipt(receipt, hasher);
+        assertThat(wrongKeyId.isValid()).isFalse();
+        assertThat(wrongKeyId.isTrustedSigner()).isFalse();
+        receipt.setSignerKeyId(signer.getSignerKeyId());
+
         // Broken chain (wrong sequence / previous hash) MUST fail verifyChain
         receipt.setBriefHash(briefHash);
         receipt.setEnvelopeVersion(EvidenceSigner.ENVELOPE_V3);
@@ -235,5 +252,12 @@ class EvidenceSignerTest {
                 .canonicalPayloadJson(canonical.canonicalPayloadJson())
                 .build();
         assertThat(signer.verifyChain(List.of(receipt, brokenLink), hasher)).isFalse();
+    }
+
+    @Test
+    void requiresConfiguredKeyWhenProductionGuardEnabled() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new EvidenceSigner("", "", "", true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasCauseInstanceOf(IllegalStateException.class);
     }
 }

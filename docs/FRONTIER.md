@@ -1,15 +1,15 @@
-# Frontier Differentiation & Anti-Commoditization Analysis — FlightTruth v2
+# Frontier Differentiation & Anti-Commoditization Analysis — Open Airspace Archive (`D3`, `2026-12-18`)
 
 ## The Core Test
 > *If OpenAI, Anthropic, Apple, or Google ships generic flight status lookup + a smart LLM wrapper for free tomorrow, what still requires this codebase to exist?*
 
-## What Gets Commoditized Immediately
-1. Translating AeroAPI JSON into a 2-sentence status update (`"UAL123 is delayed 45 minutes"`).
-2. Lock-screen gate/ETA countdowns (Apple Wallet Live Activities in iOS 26; Google Wallet / Android 16 Live Updates).
-3. Generic microservice/gateway boilerplate around an LLM API call.
+## What Gets Commoditized Immediately (Frozen in D3)
+1. Translating flight status JSON into a 2-sentence summary.
+2. Lock-screen gate/ETA countdowns (Apple iOS 26 / Android 16 Wallet).
+3. Consumer claim-letter UIs (already shipped free by `flighttruth.com` and easily matched by ChatGPT/Claude web search).
+4. Re-archiving data already retained free elsewhere (NOAA METAR/TAF since 1996 on IEM; `adsb.lol globe_history` daily ODbL 1.0 releases; `ATCSCC` web DB retained back to `2020-07-01+`; `BTS` since 1987).
 
-## What Endures (and Gets Stronger as Frontier Models Improve)
-1. **Ephemeral Airspace Archival ("Data Only You Collect"):** FAA NAS Status (`nasstatus.faa.gov`) has no public historical API, and NOAA METAR drops after 30 days. Scheduled 5-minute archival of commercial FAA ground programs + time-aligned NOAA METAR windows creates historical disruption evidence that web-search LLMs cannot retrieve after the fact.
-2. **Real-World Aviation Signal Hygiene:** Filtering out standing GA/military NOTAMs (e.g., `LAX` transient GA, `HNL` V-22 VTOL, `FLL` diversions) and mapping all 8,818 `AirportCatalog` IATA/ICAO/FAA LID codes solves noisy operational failures that naive trackers and prompts miss.
-3. **Cryptographic `Ed25519` Hash-Chained Provenance:** Append-only snapshots signed with JDK 25 `Ed25519` + verifiable via `/api/v1/provenance/verify` and browser WebCrypto.
-4. **Hard-Invariant Verifier Around Excuse Auditing (`ClaimGrounderVerifier` v2):** Better frontier models plug directly into strict `json_schema` excuse extraction inside a deterministic numeric, airport-entity, temporal-window, and US DOT/EU261 safety harness measured by a 50-scenario eval benchmark.
+## What Actually Endures (and Grows Stronger as AI Improves)
+1. **Genuinely Ephemeral Operational Snapshots:** Raw `FAA NAS Status` XML, structured `FAA NAS Airport Events` JSON (UUIDs + `advisoryUrl`s), live `NOAA SIGMET` JSON polygons, and disruption-time airline excuses — notarized per-slot with FreeTSA RFC 3161 `.tsr` proofs (non-qualified under eIDAS Art. 41.1).
+2. **Causal, Un-Gamed Empirical Ground-Truth Benchmark:** Arrival-aligned, `skyc1..4`, disaggregated `Weather` / `NAS` / `LateAircraft` evaluation against US DOT/BTS delay causes, paired with transparent failure post-mortems (`DEEP_DIVE.md`).
+3. **Deterministic Fail-Closed Verification Primitives:** `flighttruth-v3` Ed25519 envelope binding `evidence_hash` + `brief_hash` (rejecting stripped `brief` and mismatched `signer_key_id`), strict `json_schema` excuse extraction, and manual `gpt-6-luna` live-LLM eval (`live-eval.yml`).

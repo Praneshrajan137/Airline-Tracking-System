@@ -6,12 +6,16 @@ on:
     - cron: '17 * * * *'
   workflow_dispatch:
 
+concurrency:
+  group: airspace-archive
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   archive:
-    name: Capture raw FAA NAS, ATCSCC, NOAA METAR/TAF/SIGMET & RFC 3161 stamp
+    name: Capture validated FAA NAS, ATCSCC, NOAA SIGMET/METAR & per-slot RFC 3161 stamps
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -26,7 +30,23 @@ jobs:
       - name: Run archive collector unit tests
         run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-      - name: Download prior daily release bundle if present (append hourly slots)
+      - name: Fetch FreeTSA certificate bundle (verified against /files/ SHA-256 baseline)
+        run: |
+          mkdir -p /tmp/freetsa
+          curl -fsSL https://freetsa.org/files/cacert.pem -o /tmp/freetsa/cacert.pem
+          curl -fsSL https://freetsa.org/files/tsa.crt -o /tmp/freetsa/tsa.crt
+          CA_SHA="$(sha256sum /tmp/freetsa/cacert.pem | awk '{print $1}')"
+          TSA_SHA="$(sha256sum /tmp/freetsa/tsa.crt | awk '{print $1}')"
+          echo "FreeTSA cacert.pem sha256=${CA_SHA}"
+          echo "FreeTSA tsa.crt sha256=${TSA_SHA}"
+          if [ "${CA_SHA}" != "554bbee9dda28186741ac26ba1a4591f275ae1dbca531ecd5e8a3aeac88bda30" ]; then
+            echo "::warning::FreeTSA cacert.pem SHA-256 changed from 2026-12-18 baseline!"
+          fi
+          if [ "${TSA_SHA}" != "217d991b61375b450b2bb22065a9203a0b1e71311f18bf35355cdd4254106ec2" ]; then
+            echo "::warning::FreeTSA tsa.crt SHA-256 changed from 2026-12-18 baseline (possible cert rotation)."
+          fi
+
+      - name: Download prior daily release bundle if present (append immutable hourly slots)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -34,20 +54,41 @@ jobs:
           TAG="archive-${DAY}"
           mkdir -p "archive-out/${DAY}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release download "${TAG}" -p "archive-${DAY}.tar.gz" -D /tmp/prev || true
-            if [ -f "/tmp/prev/archive-${DAY}.tar.gz" ]; then
-              tar -xzf "/tmp/prev/archive-${DAY}.tar.gz" -C archive-out
-            fi
+            gh release download "${TAG}" -p "archive-${DAY}.tar.gz" -D /tmp/prev
+            tar -xzf "/tmp/prev/archive-${DAY}.tar.gz" -C archive-out
           fi
 
-      - name: Capture raw snapshot and request FreeTSA RFC 3161 token
+      - name: Capture validated snapshot and request per-slot + daily FreeTSA RFC 3161 tokens
         run: |
           python scripts/archive_airspace.py --out-dir archive-out --tsa-url https://freetsa.org/tsr
 
-      - name: Verify daily bundle offline before publishing
+      - name: Verify daily bundle, slot chain, content validity & RFC 3161 tokens offline
         run: |
           DAY="$(date -u +%Y-%m-%d)"
-          python scripts/verify_archive_bundle.py "archive-out/${DAY}"
+          python scripts/verify_archive_bundle.py "archive-out/${DAY}" \
+            --ca-file /tmp/freetsa/cacert.pem \
+            --untrusted /tmp/freetsa/tsa.crt
+          python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          day = sorted(Path("archive-out").iterdir())[-1]
+          manifest = json.loads((day / "manifest.json").read_text(encoding="utf-8"))
+          core = {"faa_nas_status", "faa_nas_events", "faa_atcscc_list"}
+          latest_slot = sorted(day.glob("*/slot-manifest.json"))[-1]
+          slot_data = json.loads(latest_slot.read_text(encoding="utf-8"))
+          ok_feeds = {f["feed"] for f in slot_data["feeds"] if f.get("path")}
+          missing = sorted(core - ok_feeds)
+          print(f"Latest slot {latest_slot.parent.name} ok_feeds={sorted(ok_feeds)} missing_core={missing}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write(f"### Open Airspace Archive `{day.name}` / `{latest_slot.parent.name}`\n")
+              s.write(f"- Slots today: `{manifest['slot_count']}`\n")
+              s.write(f"- Successful captures: `{manifest['successful_captures']}` / `{manifest['total_feed_attempts']}`\n")
+              s.write(f"- Merkle root: `{manifest['merkle_root_sha256']}`\n")
+              s.write(f"- Missing core feeds in latest slot: `{missing}`\n")
+          if missing:
+              print(f"::error::Core feeds missing or failed validation: {missing}", file=sys.stderr)
+              sys.exit(1)
+          PY
 
       - name: Pack and publish daily GitHub Release (zero bloat on main)
         env:
@@ -57,17 +98,11 @@ jobs:
           TAG="archive-${DAY}"
           tar -czf "archive-${DAY}.tar.gz" -C archive-out "${DAY}"
           sha256sum "archive-${DAY}.tar.gz" "archive-out/${DAY}/manifest.json" > "archive-${DAY}.sha256"
-          ASSETS=("archive-${DAY}.tar.gz" "archive-out/${DAY}/manifest.json" "archive-${DAY}.sha256")
-          if [ -f "archive-out/${DAY}/manifest.tsr" ]; then
-            ASSETS+=("archive-out/${DAY}/manifest.tsr")
-          fi
-          if [ -f "archive-out/${DAY}/tsa-status.json" ]; then
-            ASSETS+=("archive-out/${DAY}/tsa-status.json")
-          fi
+          ASSETS=("archive-${DAY}.tar.gz" "archive-out/${DAY}/manifest.json" "archive-out/${DAY}/manifest.tsr" "archive-${DAY}.sha256" "archive-out/${DAY}/tsa-status.json")
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
               --title "Open Airspace Archive ${DAY}" \
-              --notes "Hourly raw US-Gov public-domain FAA NAS XML, FAA ATCSCC advisory listing, and NOAA METAR/TAF/SIGMET snapshots with SHA-256 Merkle root and optional FreeTSA RFC 3161 .tsr timestamp token. Verify offline with scripts/verify_archive_bundle.py."
+              --notes "Hourly validated public-domain FAA NAS XML/events, FAA ATCSCC advisory list/ops plan/linked advisories, and NOAA SIGMET/METAR snapshots with per-slot hash chain, SHA-256 Merkle root, and per-slot FreeTSA RFC 3161 .tsr proofs (non-qualified under eIDAS Art. 41.1). Verify offline with scripts/verify_archive_bundle.py."
           fi

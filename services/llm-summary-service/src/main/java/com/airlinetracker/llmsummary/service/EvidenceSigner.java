@@ -44,8 +44,13 @@ public class EvidenceSigner {
     public EvidenceSigner(
             @Value("${evidence.signing.private-key-b64:}") String privateKeyBase64,
             @Value("${evidence.signing.public-key-b64:}") String publicKeyBase64,
-            @Value("${evidence.signing.trusted-public-keys-b64:}") String trustedPublicKeysCsv) {
+            @Value("${evidence.signing.trusted-public-keys-b64:}") String trustedPublicKeysCsv,
+            @Value("${evidence.signing.require-configured-key:false}") boolean requireConfiguredKey) {
         try {
+            if (requireConfiguredKey && (privateKeyBase64 == null || privateKeyBase64.isBlank())) {
+                throw new IllegalStateException(
+                        "evidence.signing.private-key-b64 is required when evidence.signing.require-configured-key=true (never mint ephemeral signing keys in production).");
+            }
             KeyPair pair = loadOrGenerateKeyPair(privateKeyBase64, publicKeyBase64);
             this.privateKey = pair.getPrivate();
             this.publicKey = pair.getPublic();
@@ -56,6 +61,10 @@ public class EvidenceSigner {
         } catch (Exception exception) {
             throw new IllegalStateException("Failed to initialize Ed25519 EvidenceSigner", exception);
         }
+    }
+
+    public EvidenceSigner(String privateKeyBase64, String publicKeyBase64, String trustedPublicKeysCsv) {
+        this(privateKeyBase64, publicKeyBase64, trustedPublicKeysCsv, false);
     }
 
     public EvidenceSigner(String privateKeyBase64) {
@@ -132,7 +141,8 @@ public class EvidenceSigner {
                 : null;
         Boolean briefHashMatches = isV3
                 ? (expectedBriefHash != null && !expectedBriefHash.isBlank()
-                        && (computedBriefHash == null || expectedBriefHash.equals(computedBriefHash)))
+                        && computedBriefHash != null
+                        && expectedBriefHash.equals(computedBriefHash))
                 : null;
 
         boolean sigValid = false;
@@ -170,8 +180,15 @@ public class EvidenceSigner {
                     ? canonicalEnvelopeV3(receipt.getSnapshotId(), seq, prevHash, expectedSha, expectedBriefHash, ruleVersion)
                     : canonicalEnvelope(receipt.getSnapshotId(), seq, prevHash, expectedSha, ruleVersion);
             sigValid = verifySignature(verifyKey, envelope, receipt.getEd25519Signature());
+            if (verifyKey != null && receipt.getSignerKeyId() != null && !receipt.getSignerKeyId().isBlank()) {
+                String derivedKeyId = "ed25519-" + sha256Hex(verifyKey.getEncoded()).substring(0, 16);
+                if (!derivedKeyId.equals(receipt.getSignerKeyId())) {
+                    trustedSigner = false;
+                    sigValid = false;
+                }
+            }
             if (!sigValid) {
-                sigDiagnostic = "Ed25519 signature verification failed against canonical " + envelopeVersion + " envelope.";
+                sigDiagnostic = "Ed25519 signature or signer_key_id verification failed against canonical " + envelopeVersion + " envelope.";
             } else if (!trustedSigner) {
                 sigDiagnostic = "Cryptographic signature matches the receipt's embedded key, but that key is NOT in FlightTruth's trusted signer registry (possible self-signed forgery).";
             } else if ("TRUSTED_CONFIGURED_KEY".equals(verificationMode)) {
@@ -186,7 +203,9 @@ public class EvidenceSigner {
         if (!shaMatches) {
             finalDiag = "SHA-256 mismatch: receipt telemetry or canonical payload was altered after sealing.";
         } else if (!briefOk) {
-            finalDiag = "Brief SHA-256 mismatch: GroundedBrief summary, claims, or verdict was altered after sealing.";
+            finalDiag = computedBriefHash == null
+                    ? "Brief SHA-256 check failed: GroundedBrief payload was stripped from this flighttruth-v3 receipt."
+                    : "Brief SHA-256 mismatch: GroundedBrief summary, claims, or verdict was altered after sealing.";
         } else {
             finalDiag = sigDiagnostic;
         }

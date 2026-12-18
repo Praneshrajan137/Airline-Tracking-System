@@ -173,7 +173,7 @@ public class ProvenanceEdgeController {
                 .scheduledIn(request.getScheduledIn())
                 .actualIn(request.getActualIn())
                 .checkedAt(now)
-                .dataSource(demoMode ? "Direct Demo Open-Telemetry Audit" : "Direct Open-Telemetry Audit (NOAA + FAA + OpenSky)")
+                .dataSource(demoMode ? "Direct Demo Open-Telemetry Audit" : "Direct Open-Telemetry Audit (NOAA + FAA + adsb.lol ODbL-1.0)")
                 .cacheStatus(demoMode ? "DEMO_FIXTURE" : "LIVE")
                 .build();
 

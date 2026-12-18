@@ -277,7 +277,7 @@ class DisruptionRuleEngineTest {
                 .build();
 
         RuleEvaluation hubEval = engine.evaluate(upstreamStorm);
-        assertThat(hubEval.getParsedExcuseCategory()).isEqualTo("UPSTREAM_ROTATION");
+        assertThat(hubEval.getParsedExcuseCategory()).isEqualTo("COMPOUND_WEATHER_ROTATION");
         assertThat(hubEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_UPSTREAM_CORROBORATED");
 
         // 3. 3.5h international US delay does NOT claim automatic cash refund (federal threshold is 6h+ intl)
@@ -296,6 +296,56 @@ class DisruptionRuleEngineTest {
         RuleEvaluation intlEval = engine.evaluate(intlCareOnly);
         assertThat(intlEval.getUsDotSignal()).isEqualTo("CARE_CHECK_CONTROLLABLE");
         assertThat(intlEval.getRebookingForfeitureWarning()).contains("6h+ for international flights");
+
+        // 4. Compound ATC + upstream rotation notice keeps explicit ATC cause (does not swallow into UPSTREAM_ROTATION)
+        DisruptionTelemetryEvent compoundAtc = DisruptionTelemetryEvent.builder()
+                .flight(negatedWeather.getFlight())
+                .originWeather(negatedWeather.getOriginWeather())
+                .destinationWeather(negatedWeather.getDestinationWeather())
+                .nasPrograms(List.of())
+                .coverageFlags(negatedWeather.getCoverageFlags())
+                .airlineNoticeText("FAA ground stop delayed our incoming aircraft at ORD.")
+                .build();
+        RuleEvaluation compoundEval = engine.evaluate(compoundAtc);
+        assertThat(compoundEval.getParsedExcuseCategory()).isEqualTo("COMPOUND_ATC_ROTATION");
+        assertThat(compoundEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_UNCORROBORATED_LOCAL_CLEAR");
+
+        // 5. Non-EU operating carrier flying INTO the EU is outside EC 261/2004 / EU 2026/2202 scope (NOT_TRIGGERED)
+        DisruptionTelemetryEvent nonEuInbound = euOutboundFlight("DAL123", "KJFK", "EGLL", base, 240);
+        assertThat(engine.evaluate(nonEuInbound).getEu261Signal()).isEqualTo("NOT_TRIGGERED");
+    }
+
+    @Test
+    void claimGrounderAllowsVerbatimStatutoryDisclaimerWhileBlockingPayoutGuarantees() {
+        Instant base = Instant.parse("2026-12-18T10:00:00Z");
+        DisruptionTelemetryEvent usFlight = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("DAL777-DISC")
+                        .ident("DAL777")
+                        .status("Delayed")
+                        .origin("KATL")
+                        .destination("KJFK")
+                        .scheduledOut(base)
+                        .actualOut(base.plusSeconds(210 * 60L))
+                        .build())
+                .originWeather(WeatherObservation.builder().airportCode("KATL").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .destinationWeather(WeatherObservation.builder().airportCode("KJFK").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .nasPrograms(List.of())
+                .coverageFlags(TelemetryCoverageFlags.builder().faaNasCoverage("US_FAA_COVERED").weatherCoverage("METAR_AVAILABLE").temporalAlignment("FLIGHT_WINDOW_MATCHED").build())
+                .build();
+        RuleEvaluation eval = engine.evaluate(usFlight);
+        ClaimGrounderVerifier verifier = new ClaimGrounderVerifier(new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        com.airlinetracker.contracts.GroundedBrief briefWithDisclaimer = com.airlinetracker.contracts.GroundedBrief.builder()
+                .headline("DAL777 Delayed")
+                .claims(List.of(com.airlinetracker.contracts.ClaimItem.builder()
+                        .statement(eval.getJurisdictionNote())
+                        .category("RIGHTS")
+                        .citations(List.of("EV-RULE"))
+                        .build()))
+                .plainSummary(eval.getJurisdictionNote())
+                .build();
+        assertThat(verifier.verifyOrFallback(briefWithDisclaimer, usFlight, eval, "gpt-6-luna").getVerificationStatus())
+                .isEqualTo("VERIFIED_ALL_CLAIMS");
     }
 
     private static DisruptionTelemetryEvent euOutboundFlight(

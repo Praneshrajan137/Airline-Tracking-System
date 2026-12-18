@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @Component
 @ConditionalOnProperty(name = "adsb.provider", havingValue = "adsblol", matchIfMissing = true)
 public class AdsbLolTrafficClient implements PeerTrafficProvider {
-    public static final String SOURCE_NAME = "adsb.lol v2 API (ODbL 1.0 — attribution required)";
+    public static final String SOURCE_NAME = "adsb.lol v2 API (ODbL 1.0 — 20nm low-altitude/surface proximity count, not exact departures)";
     public static final String DATA_LICENSE = "ODbL-1.0";
     private static final int RADIUS_NM = 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(4);
@@ -189,6 +189,11 @@ public class AdsbLolTrafficClient implements PeerTrafficProvider {
             if (!ac.isArray()) return out;
             Set<String> unique = new LinkedHashSet<>();
             for (JsonNode aircraft : ac) {
+                // Exclude high-altitude cruise overflights (>10,000 ft baro) when altitude is reported so 20nm proximity counts reflect terminal operations.
+                JsonNode altNode = aircraft.get("alt_baro");
+                if (altNode != null && altNode.isNumber() && altNode.asInt() > 10_000) {
+                    continue;
+                }
                 String cs = aircraft.path("flight").asText("").trim().toUpperCase(Locale.ROOT);
                 if (!cs.isEmpty()) {
                     unique.add(cs);

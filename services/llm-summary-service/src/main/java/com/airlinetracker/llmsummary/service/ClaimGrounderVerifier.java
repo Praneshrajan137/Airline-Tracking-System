@@ -37,6 +37,9 @@ public class ClaimGrounderVerifier {
     private static final Pattern FLIGHT_IDENT_TOKEN = Pattern.compile("\\b[A-Z]{2,3}\\d{1,4}\\b");
     private static final Pattern EURO_AMOUNT_TOKEN = Pattern.compile(
             "(?:€|EUR\\s*)(\\d{2,4})\\b|\\b(\\d{2,4})\\s*(?:€|EUR)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STATUTORY_DISCLAIMER_SPAN = Pattern.compile(
+            "Regulation \\(EU\\) 2026/2202 \\(OJ Oct 2, 2026; effective Oct 23, 2027\\) preserves EUR 250/400/600 at 3h arrival delay and adds a 9-month filing window, 96h claim instructions, 30-day carrier response deadline, 7-day refund on 5h\\+ delays, and 2h tarmac rule \\(30m A/C, toilets, water\\); until Oct 23, 2027, EC 261/2004 governs\\.",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern USD_PAYOUT_TOKEN = Pattern.compile(
             "(?:\\$\\s*\\d{2,4}|USD\\s*\\d{2,4})\\s*(?:compensation|payout|reimbursement|owed|entitled)|\\b(?:owed|compensation|payout|reimbursement|entitled(?:\\s+to)?|receive)(?:\\s+(?:of|to))?\\s+(?:\\$\\s*\\d{2,4}|USD\\s*\\d{2,4})\\b",
             Pattern.CASE_INSENSITIVE);
@@ -361,6 +364,8 @@ public class ClaimGrounderVerifier {
 
     private static void validateNumbersAgainstTelemetry(
             String text, DisruptionTelemetryEvent event, RuleEvaluation eval, List<String> violations) {
+        // Strip verbatim statutory disclaimer spans so the engine does not reject its own EU 2026/2202 citation (5h/2h).
+        String textWithoutStatutoryBoilerplate = STATUTORY_DISCLAIMER_SPAN.matcher(text).replaceAll(" ");
         Set<Long> allowedDelays = new LinkedHashSet<>(List.of(15L, 180L, 360L));
         if (eval.getDepartureDelayMinutes() != null) allowedDelays.add(Math.abs(eval.getDepartureDelayMinutes()));
         if (eval.getArrivalDelayMinutes() != null) allowedDelays.add(Math.abs(eval.getArrivalDelayMinutes()));
@@ -371,10 +376,10 @@ public class ClaimGrounderVerifier {
             }
         }
 
-        checkDelayMinutes(DELAY_MIN_AFTER.matcher(text), allowedDelays, violations);
-        checkDelayMinutes(DELAY_MIN_HYPHEN.matcher(text), allowedDelays, violations);
-        checkDelayMinutes(DELAY_MIN_BEFORE.matcher(text), allowedDelays, violations);
-        checkDelayHours(DELAY_HOURS.matcher(text), allowedDelays, violations);
+        checkDelayMinutes(DELAY_MIN_AFTER.matcher(textWithoutStatutoryBoilerplate), allowedDelays, violations);
+        checkDelayMinutes(DELAY_MIN_HYPHEN.matcher(textWithoutStatutoryBoilerplate), allowedDelays, violations);
+        checkDelayMinutes(DELAY_MIN_BEFORE.matcher(textWithoutStatutoryBoilerplate), allowedDelays, violations);
+        checkDelayHours(DELAY_HOURS.matcher(textWithoutStatutoryBoilerplate), allowedDelays, violations);
 
         List<Double> allowedVis = new ArrayList<>();
         if (event.getOriginWeather() != null && event.getOriginWeather().getVisibilityStatuteMi() != null) {
@@ -480,7 +485,8 @@ public class ClaimGrounderVerifier {
             violations.add("UNGROUNDED_USD_COMPENSATION");
         }
 
-        Matcher euro = EURO_AMOUNT_TOKEN.matcher(text);
+        String euroScanText = STATUTORY_DISCLAIMER_SPAN.matcher(text).replaceAll(" ");
+        Matcher euro = EURO_AMOUNT_TOKEN.matcher(euroScanText);
         while (euro.find()) {
             String amount = euro.group(1) != null ? euro.group(1) : euro.group(2);
             String expectedSignal = switch (amount) {

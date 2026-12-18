@@ -38,8 +38,9 @@ class AdsbLolTrafficClientTest {
                           "ac": [
                             {"hex": "a1", "flight": "DAL777 "},
                             {"hex": "a2", "flight": "UAL402 "},
-                            {"hex": "a3", "flight": "AAL188 "},
-                            {"hex": "a4", "flight": "SWA219 "}
+                            {"hex": "a3", "flight": "AAL188 ", "alt_baro": 3200},
+                            {"hex": "a4", "flight": "SWA219 ", "alt_baro": "ground"},
+                            {"hex": "a5", "flight": "JBU999 ", "alt_baro": 35000}
                           ]
                         }
                         """)));

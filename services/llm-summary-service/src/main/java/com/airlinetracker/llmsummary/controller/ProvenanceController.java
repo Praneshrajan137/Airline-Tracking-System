@@ -9,15 +9,19 @@ import com.airlinetracker.llmsummary.service.EvidenceSigner;
 import com.airlinetracker.llmsummary.service.NasArchiveService;
 import com.airlinetracker.llmsummary.service.SummaryService;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -25,12 +29,37 @@ import java.util.Map;
 /** Exposes cryptographic public key, zero-trust receipt verification, direct audit, and NAS archive persistence. */
 @RestController
 @RequestMapping("/api/v1")
-@RequiredArgsConstructor
 public class ProvenanceController {
     private final EvidenceSigner evidenceSigner;
     private final CanonicalJsonHasher hasher;
     private final SummaryService summaryService;
     private final NasArchiveService nasArchiveService;
+    private final String archiveInternalToken;
+    private final boolean requireArchiveInternalToken;
+
+    @Autowired
+    public ProvenanceController(
+            EvidenceSigner evidenceSigner,
+            CanonicalJsonHasher hasher,
+            SummaryService summaryService,
+            NasArchiveService nasArchiveService,
+            @Value("${archive.internal-token:}") String archiveInternalToken,
+            @Value("${archive.require-internal-token:false}") boolean requireArchiveInternalToken) {
+        this.evidenceSigner = evidenceSigner;
+        this.hasher = hasher;
+        this.summaryService = summaryService;
+        this.nasArchiveService = nasArchiveService;
+        this.archiveInternalToken = archiveInternalToken == null ? "" : archiveInternalToken.trim();
+        this.requireArchiveInternalToken = requireArchiveInternalToken;
+    }
+
+    public ProvenanceController(
+            EvidenceSigner evidenceSigner,
+            CanonicalJsonHasher hasher,
+            SummaryService summaryService,
+            NasArchiveService nasArchiveService) {
+        this(evidenceSigner, hasher, summaryService, nasArchiveService, "", false);
+    }
 
     public record NasArchiveIngestRequest(String rawXmlSha256, Instant capturedAt, List<NasDelayProgram> programs) {}
 
@@ -54,10 +83,29 @@ public class ProvenanceController {
     }
 
     @PostMapping("/archive/nas")
-    public Map<String, Integer> ingestNasArchive(@RequestBody NasArchiveIngestRequest request) {
+    public ResponseEntity<Map<String, Object>> ingestNasArchive(
+            @RequestHeader(value = "X-Archive-Internal-Token", required = false) String suppliedToken,
+            @RequestBody NasArchiveIngestRequest request) {
+        if (requireArchiveInternalToken && archiveInternalToken.isEmpty()) {
+            return ResponseEntity.status(503).body(Map.of(
+                    "status", 503,
+                    "error", "ARCHIVE_INTERNAL_TOKEN must be configured in production before /api/v1/archive/nas accepts writes."));
+        }
+        if (!archiveInternalToken.isEmpty() && !constantTimeMatches(archiveInternalToken, suppliedToken)) {
+            return ResponseEntity.status(401).body(Map.of(
+                    "status", 401,
+                    "error", "Valid X-Archive-Internal-Token header required."));
+        }
         int stored = nasArchiveService.archiveSnapshot(
                 request.rawXmlSha256(), request.capturedAt(), request.programs());
-        return Map.of("stored", stored);
+        return ResponseEntity.ok(Map.of("stored", stored));
+    }
+
+    private static boolean constantTimeMatches(String expected, String provided) {
+        if (provided == null) return false;
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                provided.trim().getBytes(StandardCharsets.UTF_8));
     }
 
     @GetMapping("/archive/nas")

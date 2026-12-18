@@ -26,9 +26,9 @@ import java.util.regex.Pattern;
  */
 @Component
 public class DisruptionRuleEngine {
-    public static final String RULE_VERSION = "flighttruth-rules-3.1";
+    public static final String RULE_VERSION = "flighttruth-rules-3.2";
     private static final String DISCLAIMER =
-            "Informational signal only, not legal advice. Regulation (EU) 2026/2202 (OJ Oct 2, 2026; effective Oct 23, 2027) preserves EUR 250/400/600 at 3h arrival delay and adds a 9-month filing window, 30-day carrier response deadline, 7-day refund on 5h+ delays, and 2h tarmac rule; until Oct 23, 2027, EC 261/2004 governs.";
+            "Informational signal only, not legal advice. Regulation (EU) 2026/2202 (OJ Oct 2, 2026; effective Oct 23, 2027) preserves EUR 250/400/600 at 3h arrival delay and adds a 9-month filing window, 96h claim instructions, 30-day carrier response deadline, 7-day refund on 5h+ delays, and 2h tarmac rule (30m A/C, toilets, water); until Oct 23, 2027, EC 261/2004 governs.";
     private static final String DOT_REBOOKING_WARNING =
             "US DOT Automatic Refund Rule (14 CFR Part 260): You are entitled to a prompt cash refund ONLY if your flight is cancelled or significantly delayed (3h+ domestic / 6h+ international) AND you decline alternative rebooking or travel credits (or fail to respond before departure). No generalized US delay cash compensation mandate exists.";
     private static final String DOT_INTERNATIONAL_CARE_NOTE =
@@ -178,7 +178,8 @@ public class DisruptionRuleEngine {
             return "NOT_TRIGGERED";
         }
         if (!originEu && destEu && !isEuUkCarrier(flight.getIdent())) {
-            return "INCONCLUSIVE_COVERAGE";
+            // Under EC 261/2004 (and EU 2026/2202), non-EU operating carriers flying INTO the EU are outside scope.
+            return "NOT_TRIGGERED";
         }
         if (!cancelled && arrDelay == null) {
             return "INCONCLUSIVE_COVERAGE";
@@ -249,10 +250,6 @@ public class DisruptionRuleEngine {
                 || lower.contains("late arriving") || lower.contains("aircraft rotation")
                 || lower.contains("prior leg")
                 || (!explicitlyNegatesRotation && mentionedHubs != null && !mentionedHubs.isEmpty());
-        if (claimsUpstreamRotation) {
-            return "UPSTREAM_ROTATION";
-        }
-
         boolean claimsCarrierOps = lower.contains("maintenance") || lower.contains("mechanical")
                 || lower.contains("crew") || lower.contains("technical")
                 || lower.contains("staffing") || lower.contains("scheduling");
@@ -262,6 +259,17 @@ public class DisruptionRuleEngine {
         boolean claimsWeather = lower.contains("weather") || lower.contains("storm") || lower.contains("fog")
                 || lower.contains("wind") || lower.contains("snow") || lower.contains("ice")
                 || lower.contains("thunder") || lower.contains("hurricane") || lower.contains("blizzard");
+
+        // Compound clauses like "FAA ground stop delayed our incoming aircraft" must NOT discard the explicit ATC/weather cause.
+        if (claimsUpstreamRotation && claimsAtc) {
+            return "COMPOUND_ATC_ROTATION";
+        }
+        if (claimsUpstreamRotation && claimsWeather) {
+            return "COMPOUND_WEATHER_ROTATION";
+        }
+        if (claimsUpstreamRotation) {
+            return "UPSTREAM_ROTATION";
+        }
 
         if (claimsCarrierOps && !claimsWeather && !claimsAtc) {
             return "CARRIER_OPS";
@@ -303,8 +311,19 @@ public class DisruptionRuleEngine {
             boolean allHubsAligned = hubs.stream().allMatch(h -> isWeatherPresent(h) && Boolean.TRUE.equals(h.getWindowAligned()));
             return allHubsAligned ? "EXCUSE_UPSTREAM_UNCORROBORATED" : "EXCUSE_UPSTREAM_REQUIRES_TAIL_CHECK";
         }
-        if ("WEATHER".equals(parsedCategory) || "ATC".equals(parsedCategory)) {
-            boolean enrouteSigmet = "WEATHER".equals(parsedCategory) && event != null && event.getEnrouteHazards() != null
+        if ("WEATHER".equals(parsedCategory) || "ATC".equals(parsedCategory)
+                || "COMPOUND_ATC_ROTATION".equals(parsedCategory)
+                || "COMPOUND_WEATHER_ROTATION".equals(parsedCategory)) {
+            boolean isCompound = "COMPOUND_ATC_ROTATION".equals(parsedCategory)
+                    || "COMPOUND_WEATHER_ROTATION".equals(parsedCategory);
+            if (isCompound && event != null && event.getHubWeather() != null && !event.getHubWeather().isEmpty()) {
+                boolean hubSevere = event.getHubWeather().stream().anyMatch(DisruptionRuleEngine::isSevereWeather);
+                if (hubSevere) {
+                    return "EXCUSE_UPSTREAM_CORROBORATED";
+                }
+            }
+            boolean mentionsWeather = "WEATHER".equals(parsedCategory) || "COMPOUND_WEATHER_ROTATION".equals(parsedCategory);
+            boolean enrouteSigmet = mentionsWeather && event != null && event.getEnrouteHazards() != null
                     && event.getEnrouteHazards().stream().anyMatch(h -> "SIGMET".equals(h.getHazardType()));
             if ("NAS_OR_SEVERE_WX_PRESENT".equals(corroboration) || enrouteSigmet) {
                 return "EXCUSE_CORROBORATED_BY_TELEMETRY";

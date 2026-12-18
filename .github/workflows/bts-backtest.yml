@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       bts_zip_url:
-        description: 'Direct HTTPS URL to BTS Reporting_Carrier_On_Time_Performance ZIP (or mirror)'
-        required: true
+        description: 'Direct HTTPS URL to BTS PREZIP Reporting_Carrier_On_Time_Performance ZIP'
+        required: false
+        default: 'https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_2026_7.zip'
       iem_stations:
         description: 'Comma-separated US IATA/FAA station codes for IEM ASOS historical METAR pull'
         required: false
@@ -28,7 +29,7 @@ permissions:
 
 jobs:
   calibrate:
-    name: Backtest terminal METAR corroboration vs real BTS delay causes
+    name: Causal arrival-aligned METAR backtest vs real BTS delay causes
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -40,10 +41,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run calibration pipeline math tests
+      - name: Run calibration pipeline unit tests
         run: python -m unittest discover -s evals/bts_backtest/tests -p 'test_*.py' -v
 
-      - name: Download BTS On-Time ZIP and IEM ASOS historical METAR CSV
+      - name: Download BTS On-Time ZIP and IEM ASOS historical METAR CSV (skyc1..4)
         env:
           BTS_URL: ${{ inputs.bts_zip_url }}
           STATIONS: ${{ inputs.iem_stations }}
@@ -60,10 +61,12 @@ jobs:
           START_M="$MONTH"
           END_Y="$(python -c "y,m=${YEAR},${MONTH}; print(y+1 if m==12 else y)")"
           END_M="$(python -c "m=${MONTH}; print(1 if m==12 else m+1)")"
-          IEM_URL="https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?${STATION_PARAMS}data=vsby&data=gust&data=wxcodes&data=skyc1&data=skyl1&year1=${START_Y}&month1=${START_M}&day1=1&year2=${END_Y}&month2=${END_M}&day2=1&tz=Etc%2FUTC&format=onlycomma&latlon=no&elev=no&missing=M&trace=T&direct=no"
+          # Fetch through day 2 of next month so late-evening transcon arrivals remain covered
+          IEM_URL="https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?${STATION_PARAMS}data=vsby&data=gust&data=wxcodes&data=skyc1&data=skyl1&data=skyc2&data=skyl2&data=skyc3&data=skyl3&data=skyc4&data=skyl4&year1=${START_Y}&month1=${START_M}&day1=1&year2=${END_Y}&month2=${END_M}&day2=2&tz=Etc%2FUTC&format=onlycomma&latlon=no&elev=no&missing=M&trace=T&direct=no"
           curl -fsSL "$IEM_URL" -o /tmp/bts_work/iem.csv
+          wc -l "$BTS_CSV" /tmp/bts_work/iem.csv
 
-      - name: Run strict temporal train/test calibration
+      - name: Run strict temporal train/test causal calibration (v2)
         env:
           SPLIT_DATE: ${{ inputs.split_date }}
         run: |
@@ -72,8 +75,28 @@ jobs:
             --metar-csv /tmp/bts_work/iem.csv \
             --split-date "$SPLIT_DATE" \
             --out-dir bts-out
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          r = json.loads(Path("bts-out/calibration-report.json").read_text(encoding="utf-8"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write(f"### BTS + IEM Causal Calibration (`{r['schema_version']}`, split `{r['split_date']}`)\n\n")
+              s.write(f"- Rows evaluated: `{r['test_rows_evaluated']}` / `{r['test_delayed_rows_with_causes']}` (missing METAR: `{r['test_rows_missing_metar']}`, unmapped tz: `{r['skipped_unmapped_timezone_rows']}`, dep-fallback arr: `{r['test_rows_fallback_dep_time_for_dest']}`)\n")
+              s.write(f"- Train UTC days: `{r['train_calendar_utc_days']}` | Buckets (incl. 0-hours): `{r['train_airport_hour_buckets_incl_zero_hours']}`\n\n")
+              s.write("| View | TP | FP | FN | TN | Precision | Recall | F1 | False-Clear Rate |\n| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+              for label, key in [
+                  ("Weather OR NAS", "terminal_metar_vs_weather_or_nas"),
+                  ("Extreme Weather only", "terminal_metar_vs_extreme_weather_only"),
+                  ("Clean Weather vs Carrier-only", "terminal_metar_vs_clean_weather_vs_carrier_only"),
+              ]:
+                  m = r[key]
+                  cm = m["confusion_matrix"]
+                  s.write(f"| {label} | {cm['tp']} | {cm['fp']} | {cm['fn']} | {cm['tn']} | {m['precision']} | {m['recall']} | {m['f1']} | {m['false_clear_rate_on_clear_pred']} |\n")
+              amb = r["ambiguity_buckets"]
+              s.write(f"\n- Ambiguity buckets: LateAircraft-only clear=`{amb['late_aircraft_only_with_clear_terminal_metar']}`, severe=`{amb['late_aircraft_only_with_severe_terminal_metar']}`; NAS-only clear=`{amb['nas_only_with_clear_terminal_metar']}`, severe=`{amb['nas_only_with_severe_terminal_metar']}`\n")
+          PY
 
-      - name: Upload calibration report & empirical airport-hour baselines
+      - name: Upload calibration report & empirical departure baselines
         uses: actions/upload-artifact@v4
         with:
           name: bts-calibration-${{ inputs.year }}-${{ inputs.month }}

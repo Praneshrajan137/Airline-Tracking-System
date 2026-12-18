@@ -1,39 +1,23 @@
-# Cases Addressed to Each Aim's Judge (D2 — v4)
+# Cases Addressed to Each Aim's Judge (`D3` — `2026-12-18`)
 
-Every statement below separates **built and measured**, **verified via mocks**, and **unproven/pending**. Nothing is claimed beyond what the repository and dated primary sources show.
+Every claim separates **measured live**, **measured unit**, **built/pending**, and **unproven**.
 
 ---
 
 ## 1. To a Frontier AI / Systems Hiring Committee (Aim A)
 
-**What this repo proves today (and what it refuses to fake):**
-- **License & Legal Rigor Under Scrutiny:** Caught and resolved a real commercial-license trap — OpenSky Network prohibits commercial and operational REST API integrations without written authorization (`opensky-network.org`). Default provider switched to **`adsb.lol` (ODbL 1.0)** behind a clean `PeerTrafficProvider` seam, while `OpenSkyTrafficClient` fails closed with `DISABLED_LICENSE_REQUIRED` unless `OPENSKY_LICENSE_ATTESTED=true`.
-- **Self-Audit & Elimination of Eval Theater:** Removed duplicated `4×` loops and renamed the tautological `!isBlank()` check in `DisruptionEvalBenchmarkTest` (`112` strictly deduplicated combinatorial mutations + `50` hand-authored corpus cases, enforced by uniqueness assertions). Real LLM grounding escape rates are isolated strictly to `LiveModelGroundingEvalTest` (unexecuted until `OPENAI_API_KEY` is supplied — reported honestly rather than mocked).
-- **Cryptographic & Concurrency Correctness:** Upgraded Ed25519 receipts to **`flighttruth-v3`**, binding `brief_hash` into the signature (closing brief-tampering & v2-downgrade attacks), adding a DB unique constraint on `(fa_flight_id, sequence_no)`, moving synchronous OpenAI HTTP calls outside `@Transactional` boundaries (eliminating HikariCP pool starvation), and exposing offline **RFC 3161 FreeTSA `.tsr`** timestamp verification on raw public-domain archives (`scripts/archive_airspace.py`, `scripts/verify_archive_bundle.py`).
-- **Empirical Calibration Mindset:** Built `evals/bts_backtest/calibrate_bts.py` (with strict temporal train/test split and DST-aware local-to-UTC conversion) to quantify **true false-accusation rates** of terminal METARs against US DOT/BTS delay-cause ground truth instead of trusting hardcoded heuristics like `>= 5` movements.
-
-**Honest gaps remaining before claiming top-decile proof:**
-1. Accumulate `>=30` consecutive days of live `airspace-archive.yml` Release bundles with passing `openssl ts -verify`.
-2. Execute `bts-backtest.yml` against a real monthly BTS ZIP + IEM CSV and publish the un-tuned confusion matrix.
-3. Execute `LiveModelGroundingEvalTest` with a real `OPENAI_API_KEY` and record actual LLM escape rates.
-
----
+- **Empirical Bug Hunting Over Narrative Polishing:** Instead of trusting prior docs, live probes on `2026-12-18` caught (1) a **soft-200 `<title>Error</title>`** bug in `fly.faa.gov/adv/adv_list.jsp` that would have silently poisoned every hourly archive bundle, (2) a **404** FreeTSA cert URL (moved to `/files/`), (3) **false retention-cliff claims** (ATCSCC retains `2020-07-01+`, IEM retains METAR/TAF since `1996`, `adsb.lol` publishes `globe_history`), and (4) **`nasstatus.faa.gov/api/airport-events`** (structured JSON w/ UUIDs + `advisoryUrl`). Full post-mortem in [DEEP_DIVE.md](../DEEP_DIVE.md).
+- **Methodological Rigor in Evaluation:** Caught and fixed 5 real causal flaws in `calibrate_bts.py` (destination arrival-time alignment, `skyc2..4` IFR ceilings, `WeatherDelay` vs `NASDelay` conflation, `LateAircraftDelay` labeling, zero-hour `p10` bias) and prevented apples-to-apples misuse of BTS departures in `AdsbLolTrafficClient`.
+- **Cryptographic & Legal Discipline:** Closed stripped-`brief` `v3` verification bypass, bound `signer_key_id`, required explicit signing key & internal archive token in `prod`, gated OpenSky REST (`DISABLED_LICENSE_REQUIRED`), and explicitly documented FreeTSA's non-QTSP status under EU eIDAS Art. 41.1.
+- **Honest Remaining Gaps:** Multi-week archive accumulation, live `gpt-6-luna` eval execution (`live-eval.yml` secret), and real-notice corpus expansion.
 
 ## 2. To a Venture Investor / ClaimTech Buyer (Aim B)
 
-**Why generic flight trackers and LLM wrappers lose:**
-- Apple/Google Wallet own lock-screen status natively; Flighty owns pre-departure inbound tracking (`~$5M+/mo` peak gross revenue, 4M+ users, bootstrapped); AirHelp owns EU261 legal ops (`~€100–200M` revenue, `>DKK 2.5B` valuation, Mar 2025).
-- Free LLMs already parse delay SMS notices, look up live METARs, explain US DOT `14 CFR 260` / EU `2026/2202`, and draft letters.
-
-**The only defensible wedge (if customer interviews validate demand):**
-- **License-clean, RFC-3161-notarized raw ephemeral airspace archive** (`FAA NAS XML` 0-day cliff + `FAA ATCSCC` 15-day cliff + `NOAA METAR` 30-day / `TAF` 0-day cliffs + `adsb.lol` ODbL 1.0) paired with **BTS-calibrated airport-hour baselines** — zero FlightAware AeroAPI `$1,000/mo` redistribution dependency and zero OpenSky ToS risk.
-- **Status:** Architecture built (`POST /api/v1/corroborate`, fail-closed `503` in prod without `B2B_API_KEY`, single-flight request — batch endpoint not yet built). **Customer validation = `0/5` ClaimTech interviews completed; willingness-to-pay unproven.**
-
----
+- **Unflattering Reality:** Consumer trackers/claim-letter tools (`flighttruth.com`, Flighty `4M+` users, AirHelp `~$100–200M` est. rev / `~$360M` secondary val, Apple/Google Wallet) and B2B incumbents (Cirium/OAG, Blink Parametric `~£3M` ARR) leave zero room for a solo LLM wrapper.
+- **Only Defensible Option Value:** Accumulating, license-clean, per-slot notarized `FAA NAS XML` + `airport-events` JSON + active `NOAA SIGMET` polygons paired with empirically calibrated false-clear rates — zero AeroAPI redistribution dependency and zero OpenSky ToS risk.
+- **Status:** UI/B2B expansion **frozen** pending `>=2/5` operator interviews showing concrete friction.
 
 ## 3. To Disrupted Travelers & Public-Interest Observers (Aim C)
 
-**What changes for people if D2 runs continuously:**
-- Travelers facing US DOT `14 CFR Part 260` refund decisions (3h+ domestic / 6h+ international, **forfeited if rebooking/credit is accepted**) or Regulation (EU) `2026/2202` disputes (effective Oct 23, 2027 — preserves `€250/€400/€600` at 3h, adds 30-day carrier legal refusal window & 9-month filing deadline) gain **independently timestamped, free, offline-verifiable public-domain weather/ATC bundles**.
-- **Anti-harm commitment:** Unscored ADS-B counts emit `UNSCORED_NO_AIRPORT_BASELINE` instead of falsely accusing airlines; `>6h` past flights without archived TAF/SIGMET emit `HISTORICAL_HAZARD_UNAVAILABLE`; unarchived FAA windows emit `US_FAA_PAST_UNARCHIVED` → `INCONCLUSIVE_COVERAGE`.
-- **Unproven:** `0/10` traveler interviews conducted; real claim-overturn rate unknown.
+- **Immediate Anti-Harm Improvements:** Fixed `skyc2..4` IFR ceiling misses, fixed non-EU inbound EC 261/2004 misclassification, fixed compound `ATC`/`WEATHER` + rotation excuses, excluded `>10,000 ft` cruise overflights from `adsb.lol` counts, and closed stripped-`brief` tampering on `v3` receipts.
+- **Status:** Public archive workflow ready for continuous GitHub Releases; `0/10` traveler interviews completed.
