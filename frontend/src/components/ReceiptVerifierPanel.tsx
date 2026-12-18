@@ -103,6 +103,9 @@ export default function ReceiptVerifierPanel() {
           <p>{serverResult.diagnostic}</p>
           <ul>
             <li>Canonical SHA-256 Match: {serverResult.sha256_matches ? 'PASS' : 'FAIL'}</li>
+            {typeof serverResult.brief_hash_matches === 'boolean' && (
+              <li>GroundedBrief SHA-256 Match ({serverResult.envelope_version || 'v3'}): {serverResult.brief_hash_matches ? 'PASS' : 'FAIL (BRIEF TAMPERED)'}</li>
+            )}
             <li>Ed25519 Signature Match: {serverResult.signature_valid ? 'PASS' : 'FAIL'}</li>
             {typeof serverResult.trusted_signer === 'boolean' && (
               <li>Trusted Server Signer Key: {serverResult.trusted_signer ? 'PASS' : 'FAIL (UNTRUSTED KEY)'}</li>

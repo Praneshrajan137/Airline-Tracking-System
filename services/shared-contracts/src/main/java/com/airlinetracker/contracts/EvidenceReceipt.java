@@ -66,4 +66,12 @@ public class EvidenceReceipt implements Serializable {
 
     @JsonProperty("public_key_pem")
     private String publicKeyPem;
+
+    /** Envelope version ("flighttruth-v3" binds brief_hash into the Ed25519 signature). */
+    @JsonProperty("envelope_version")
+    private String envelopeVersion;
+
+    /** SHA-256 hex digest of canonical JSON serialized GroundedBrief (bound in v3 envelope). */
+    @JsonProperty("brief_hash")
+    private String briefHash;
 }

@@ -30,6 +30,8 @@ import java.util.Set;
 @Component
 public class EvidenceSigner {
     private static final String ALG = "Ed25519";
+    public static final String ENVELOPE_V2 = "flighttruth-v2";
+    public static final String ENVELOPE_V3 = "flighttruth-v3";
     public static final String GENESIS_HASH = "0".repeat(64);
 
     private final PrivateKey privateKey;
@@ -71,6 +73,26 @@ public class EvidenceSigner {
             String evidenceHash,
             String ruleVersion) {
         String envelope = canonicalEnvelope(snapshotId, sequenceNo, previousEvidenceHash, evidenceHash, ruleVersion);
+        return signRawEnvelope(envelope);
+    }
+
+    /**
+     * Signs a flighttruth-v3 envelope binding both the canonical telemetry/rule evidenceHash
+     * and the canonical GroundedBrief SHA-256 briefHash, preventing post-signing brief tampering.
+     */
+    public String signEnvelopeV3(
+            String snapshotId,
+            long sequenceNo,
+            String previousEvidenceHash,
+            String evidenceHash,
+            String briefHash,
+            String ruleVersion) {
+        String envelope = canonicalEnvelopeV3(
+                snapshotId, sequenceNo, previousEvidenceHash, evidenceHash, briefHash, ruleVersion);
+        return signRawEnvelope(envelope);
+    }
+
+    private String signRawEnvelope(String envelope) {
         try {
             Signature sig = Signature.getInstance(ALG);
             sig.initSign(privateKey);
@@ -101,6 +123,17 @@ public class EvidenceSigner {
         boolean shaMatches = expectedSha != null
                 && expectedSha.equals(computedFromCanonical)
                 && (computedFromStructured == null || expectedSha.equals(computedFromStructured));
+
+        boolean isV3 = ENVELOPE_V3.equals(receipt.getEnvelopeVersion()) || receipt.getBriefHash() != null;
+        String envelopeVersion = isV3 ? ENVELOPE_V3 : ENVELOPE_V2;
+        String expectedBriefHash = receipt.getBriefHash();
+        String computedBriefHash = receipt.getBrief() != null
+                ? CanonicalJsonHasher.sha256Hex(hasher.toJson(receipt.getBrief()))
+                : null;
+        Boolean briefHashMatches = isV3
+                ? (expectedBriefHash != null && !expectedBriefHash.isBlank()
+                        && (computedBriefHash == null || expectedBriefHash.equals(computedBriefHash)))
+                : null;
 
         boolean sigValid = false;
         boolean trustedSigner = false;
@@ -133,28 +166,33 @@ public class EvidenceSigner {
             String ruleVersion = receipt.getRuleEvaluation() != null ? receipt.getRuleEvaluation().getRuleVersion() : "";
             String prevHash = receipt.getPreviousEvidenceHash() != null ? receipt.getPreviousEvidenceHash() : GENESIS_HASH;
             long seq = receipt.getSequenceNo() != null ? receipt.getSequenceNo() : 1L;
-            String envelope = canonicalEnvelope(receipt.getSnapshotId(), seq, prevHash, expectedSha, ruleVersion);
+            String envelope = isV3
+                    ? canonicalEnvelopeV3(receipt.getSnapshotId(), seq, prevHash, expectedSha, expectedBriefHash, ruleVersion)
+                    : canonicalEnvelope(receipt.getSnapshotId(), seq, prevHash, expectedSha, ruleVersion);
             sigValid = verifySignature(verifyKey, envelope, receipt.getEd25519Signature());
             if (!sigValid) {
-                sigDiagnostic = "Ed25519 signature verification failed against canonical envelope.";
+                sigDiagnostic = "Ed25519 signature verification failed against canonical " + envelopeVersion + " envelope.";
             } else if (!trustedSigner) {
                 sigDiagnostic = "Cryptographic signature matches the receipt's embedded key, but that key is NOT in FlightTruth's trusted signer registry (possible self-signed forgery).";
             } else if ("TRUSTED_CONFIGURED_KEY".equals(verificationMode)) {
-                sigDiagnostic = "SHA-256 canonical hash and rotated trusted server Ed25519 signature verified.";
+                sigDiagnostic = "SHA-256 canonical hash and rotated trusted server Ed25519 signature verified (" + envelopeVersion + ").";
             } else {
-                sigDiagnostic = "SHA-256 canonical hash and active server Ed25519 signature verified.";
+                sigDiagnostic = "SHA-256 canonical hash and active server Ed25519 signature verified (" + envelopeVersion + ").";
             }
         }
 
+        boolean briefOk = !isV3 || Boolean.TRUE.equals(briefHashMatches);
         String finalDiag;
         if (!shaMatches) {
             finalDiag = "SHA-256 mismatch: receipt telemetry or canonical payload was altered after sealing.";
+        } else if (!briefOk) {
+            finalDiag = "Brief SHA-256 mismatch: GroundedBrief summary, claims, or verdict was altered after sealing.";
         } else {
             finalDiag = sigDiagnostic;
         }
 
         return ProvenanceVerificationResult.builder()
-                .valid(shaMatches && sigValid && trustedSigner)
+                .valid(shaMatches && briefOk && sigValid && trustedSigner)
                 .sha256Matches(shaMatches)
                 .signatureValid(sigValid)
                 .trustedSigner(trustedSigner)
@@ -164,8 +202,29 @@ public class EvidenceSigner {
                 .signerKeyId(receipt.getSignerKeyId())
                 .sequenceNo(receipt.getSequenceNo())
                 .previousEvidenceHash(receipt.getPreviousEvidenceHash())
+                .envelopeVersion(envelopeVersion)
+                .briefHashMatches(briefHashMatches)
                 .diagnostic(finalDiag)
                 .build();
+    }
+
+    /** Validates an ordered evidence history for signature validity and unbroken genesis->head hash chaining. */
+    public boolean verifyChain(java.util.List<EvidenceReceipt> orderedReceipts, CanonicalJsonHasher hasher) {
+        if (orderedReceipts == null || orderedReceipts.isEmpty()) {
+            return false;
+        }
+        String expectedPrev = GENESIS_HASH;
+        long expectedSeq = 1L;
+        for (EvidenceReceipt receipt : orderedReceipts) {
+            if (receipt == null) return false;
+            Long seq = receipt.getSequenceNo();
+            if (seq == null || seq != expectedSeq) return false;
+            if (!expectedPrev.equals(receipt.getPreviousEvidenceHash())) return false;
+            if (!verifyReceipt(receipt, hasher).isValid()) return false;
+            expectedPrev = receipt.getEvidenceHash();
+            expectedSeq++;
+        }
+        return true;
     }
 
     public String getPublicKeyPem() {
@@ -183,11 +242,28 @@ public class EvidenceSigner {
             String evidenceHash,
             String ruleVersion) {
         return String.join("|",
-                "flighttruth-v2",
+                ENVELOPE_V2,
                 snapshotId == null ? "" : snapshotId,
                 Long.toString(sequenceNo),
                 previousEvidenceHash == null ? GENESIS_HASH : previousEvidenceHash,
                 evidenceHash == null ? "" : evidenceHash,
+                ruleVersion == null ? "" : ruleVersion);
+    }
+
+    static String canonicalEnvelopeV3(
+            String snapshotId,
+            long sequenceNo,
+            String previousEvidenceHash,
+            String evidenceHash,
+            String briefHash,
+            String ruleVersion) {
+        return String.join("|",
+                ENVELOPE_V3,
+                snapshotId == null ? "" : snapshotId,
+                Long.toString(sequenceNo),
+                previousEvidenceHash == null ? GENESIS_HASH : previousEvidenceHash,
+                evidenceHash == null ? "" : evidenceHash,
+                briefHash == null ? "" : briefHash,
                 ruleVersion == null ? "" : ruleVersion);
     }
 

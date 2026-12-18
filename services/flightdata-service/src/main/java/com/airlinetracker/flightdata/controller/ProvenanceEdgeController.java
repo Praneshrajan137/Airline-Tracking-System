@@ -43,24 +43,35 @@ public class ProvenanceEdgeController {
     private final RestClient restClient;
     private final boolean demoMode;
     private final String b2bApiKey;
+    private final boolean requireB2bApiKey;
 
     @Autowired
     public ProvenanceEdgeController(
             FlightDataService flightDataService,
             @Value("${summary.service.base-url:http://localhost:8082}") String summaryBaseUrl,
             @Value("${demo.enabled:false}") boolean demoMode,
-            @Value("${b2b.api-key:}") String b2bApiKey) {
+            @Value("${b2b.api-key:}") String b2bApiKey,
+            @Value("${b2b.require-api-key:false}") boolean requireB2bApiKey) {
         this.flightDataService = flightDataService;
         this.restClient = RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build();
         this.demoMode = demoMode;
         this.b2bApiKey = b2bApiKey == null ? "" : b2bApiKey.trim();
+        this.requireB2bApiKey = requireB2bApiKey;
+    }
+
+    public ProvenanceEdgeController(
+            FlightDataService flightDataService,
+            String summaryBaseUrl,
+            boolean demoMode,
+            String b2bApiKey) {
+        this(flightDataService, summaryBaseUrl, demoMode, b2bApiKey, false);
     }
 
     public ProvenanceEdgeController(
             FlightDataService flightDataService,
             String summaryBaseUrl,
             boolean demoMode) {
-        this(flightDataService, summaryBaseUrl, demoMode, "");
+        this(flightDataService, summaryBaseUrl, demoMode, "", false);
     }
 
     @GetMapping("/provenance/public-key")
@@ -83,6 +94,11 @@ public class ProvenanceEdgeController {
     public ResponseEntity<?> corroborateClaim(
             @RequestHeader(value = "X-FlightTruth-B2B-Key", required = false) String suppliedKey,
             @Valid @RequestBody CorroborationRequest request) {
+        if (requireB2bApiKey && b2bApiKey.isEmpty()) {
+            return ResponseEntity.status(503)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body("{\"status\":503,\"error\":\"B2B endpoint disabled\",\"message\":\"B2B_API_KEY must be configured in production before /api/v1/corroborate accepts requests.\"}");
+        }
         if (!b2bApiKey.isEmpty() && !constantTimeMatches(b2bApiKey, suppliedKey)) {
             return ResponseEntity.status(401)
                     .contentType(MediaType.APPLICATION_JSON)

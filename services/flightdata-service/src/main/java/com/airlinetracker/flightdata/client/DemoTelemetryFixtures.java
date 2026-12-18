@@ -27,7 +27,8 @@ final class DemoTelemetryFixtures {
                     .windowBegin(begin)
                     .windowEnd(end)
                     .cohortSignal("REDUCED_TRAFFIC_OBSERVED")
-                    .source("Demo fixture (OpenSky ADS-B format)")
+                    .source("Demo fixture (synthetic ADS-B cohort — not live data)")
+                    .dataLicense("DEMO-FIXTURE")
                     .build();
         }
         return PeerTrafficCohort.builder()
@@ -38,8 +39,9 @@ final class DemoTelemetryFixtures {
                 .sampleCallsigns(List.of("UAL402", "AAL188", "JBU512", "SWA219"))
                 .windowBegin(begin)
                 .windowEnd(end)
-                .cohortSignal("NORMAL_TRAFFIC_OPERATING")
-                .source("Demo fixture (OpenSky ADS-B format)")
+                .cohortSignal("DEMO_FIXTURE")
+                .source("Demo fixture (synthetic ADS-B cohort — not live data)")
+                .dataLicense("DEMO-FIXTURE")
                 .build();
     }
 

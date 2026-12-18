@@ -71,7 +71,8 @@ class OpenSkyTrafficClientTest {
         PeerTrafficCohort cohort = oauthClient.fetchPeerCohort(
                 "DAL777", "KATL", "KJFK", dep, dep.plusSeconds(1800), arr, arr.plusSeconds(600));
 
-        assertThat(cohort.getCohortSignal()).isEqualTo("NORMAL_TRAFFIC_OPERATING");
+        assertThat(cohort.getCohortSignal()).isEqualTo("UNSCORED_NO_AIRPORT_BASELINE");
+        assertThat(cohort.getDataLicense()).isEqualTo("LICENSE-ATTESTED-OPENSKY");
         assertThat(cohort.getOriginDeparturesObserved()).isEqualTo(5); // excludes DAL777 itself
         assertThat(cohort.getDestinationArrivalsObserved()).isEqualTo(2);
         assertThat(cohort.getSampleCallsigns()).contains("UAL402", "BAW178");
@@ -80,6 +81,21 @@ class OpenSkyTrafficClientTest {
         oauthClient.fetchPeerCohort("DAL777", "KATL", "KJFK", dep, dep.plusSeconds(1800), arr, arr.plusSeconds(600));
         verify(1, postRequestedFor(urlEqualTo("/token")));
         verify(1, getRequestedFor(urlPathEqualTo("/flights/departure")));
+    }
+
+    @Test
+    void blocksLiveOpenSkyCallsWhenLicenseAttestationIsMissing() {
+        String baseUrl = "http://localhost:" + wireMock.port();
+        OpenSkyTrafficClient unattested = new OpenSkyTrafficClient(
+                WebClient.builder().baseUrl(baseUrl).build(),
+                WebClient.builder().baseUrl(baseUrl + "/token").build(),
+                "id", "secret", true, false, false, 10);
+        Instant dep = Instant.now().minusSeconds(3 * 3600L);
+        PeerTrafficCohort cohort = unattested.fetchPeerCohort(
+                "DAL777", "KATL", "KJFK", dep, dep.plusSeconds(1800), dep.plusSeconds(7200), null);
+        assertThat(cohort.getCohortSignal()).isEqualTo("DISABLED_LICENSE_REQUIRED");
+        verify(0, postRequestedFor(urlEqualTo("/token")));
+        verify(0, getRequestedFor(urlPathEqualTo("/flights/departure")));
     }
 
     @Test

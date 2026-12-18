@@ -26,16 +26,19 @@ import java.util.regex.Pattern;
  */
 @Component
 public class DisruptionRuleEngine {
-    public static final String RULE_VERSION = "flighttruth-rules-3.0";
+    public static final String RULE_VERSION = "flighttruth-rules-3.1";
     private static final String DISCLAIMER =
-            "Informational signal only, not legal advice. Regulation (EU) 2026/2202 (effective Oct 23, 2027) adds a EUR 300 3-4h >3500km tier and 9-month filing window; final eligibility depends on carrier and ticket contract.";
+            "Informational signal only, not legal advice. Regulation (EU) 2026/2202 (OJ Oct 2, 2026; effective Oct 23, 2027) preserves EUR 250/400/600 at 3h arrival delay and adds a 9-month filing window, 30-day carrier response deadline, 7-day refund on 5h+ delays, and 2h tarmac rule; until Oct 23, 2027, EC 261/2004 governs.";
     private static final String DOT_REBOOKING_WARNING =
-            "US DOT Automatic Refund Rule: You are entitled to a prompt cash refund ONLY if your flight is cancelled or significantly delayed (3h+ domestic / 6h+ international) AND you decline alternative rebooking or travel credits. No generalized US delay cash compensation mandate exists.";
+            "US DOT Automatic Refund Rule (14 CFR Part 260): You are entitled to a prompt cash refund ONLY if your flight is cancelled or significantly delayed (3h+ domestic / 6h+ international) AND you decline alternative rebooking or travel credits (or fail to respond before departure). No generalized US delay cash compensation mandate exists.";
     private static final String DOT_INTERNATIONAL_CARE_NOTE =
             "International US Delay Note (3h-6h): Federal US DOT automatic cash refunds trigger at 6h+ for international flights (not 3h); check your carrier's voluntary DOT dashboard commitments for meals/hotels on controllable delays.";
 
     private static final Pattern NEGATED_EXCUSE = Pattern.compile(
-            "\\b(?:not|never|no|without|unrelated to|rather than|instead of)\\s+(?:due to\\s+|caused by\\s+|from\\s+|because of\\s+)?(?:severe\\s+|inclement\\s+|bad\\s+)?(?:weather|storms?|thunderstorms?|fog|wind|snow|ice|atc|air traffic|faa|ground stops?)\\b",
+            "\\b(?:not|never|no|without|unrelated to|rather than|instead of)\\s+(?:an?\\s+|the\\s+|due to\\s+|caused by\\s+|from\\s+|because of\\s+)?(?:severe\\s+|inclement\\s+|bad\\s+|late[- ]arriving\\s+)?(?:weather|storms?|thunderstorms?|fog|wind|snow|ice|atc|air traffic|faa|ground stops?|inbound aircraft|incoming aircraft|inbound flight|inbound plane|previous flight|prior leg|aircraft rotation)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern NEGATED_ROTATION = Pattern.compile(
+            "\\b(?:not|never|no|without|unrelated to|rather than|instead of)\\s+(?:an?\\s+|the\\s+|due to\\s+|caused by\\s+|from\\s+|because of\\s+)?(?:late[- ]arriving\\s+)?(?:inbound aircraft|incoming aircraft|inbound flight|inbound plane|previous flight|prior leg|aircraft rotation)\\b",
             Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> EU_UK_CARRIER_PREFIXES = Set.of(
@@ -65,7 +68,8 @@ public class DisruptionRuleEngine {
         String peerSignal = event.getPeerTraffic() != null && event.getPeerTraffic().getCohortSignal() != null
                 ? event.getPeerTraffic().getCohortSignal()
                 : "UNAVAILABLE";
-        String knownHazardSignal = evaluateKnownHazardSignal(event.getEnrouteHazards(), flight.getScheduledOut());
+        String knownHazardSignal = evaluateKnownHazardSignal(
+                event.getEnrouteHazards(), flight.getScheduledOut(), event.getEventCreatedAt());
 
         String caveat = buildCoverageCaveat(corroboration, event.getCoverageFlags(), event.getPeerTraffic(), event.getEnrouteHazards());
         String eu261 = evaluateEu261(flight, arrDelay, cancelled);
@@ -132,9 +136,14 @@ public class DisruptionRuleEngine {
         boolean hasSigmet = hazards != null && hazards.stream().anyMatch(h -> "SIGMET".equals(h.getHazardType()));
         String peerNote = "";
         if (peerTraffic != null && "NORMAL_TRAFFIC_OPERATING".equals(peerTraffic.getCohortSignal())) {
-            peerNote = " OpenSky ADS-B recorded normal peer operations ("
+            peerNote = " Baseline-scored ADS-B peer feed recorded normal operations ("
                     + nullSafeInt(peerTraffic.getOriginDeparturesObserved()) + " origin departures / "
                     + nullSafeInt(peerTraffic.getDestinationArrivalsObserved()) + " dest arrivals) in the same window.";
+        } else if (peerTraffic != null && "UNSCORED_NO_AIRPORT_BASELINE".equals(peerTraffic.getCohortSignal())) {
+            peerNote = " ADS-B movements observed ("
+                    + nullSafeInt(peerTraffic.getOriginDeparturesObserved()) + " origin departures / "
+                    + nullSafeInt(peerTraffic.getDestinationArrivalsObserved())
+                    + " dest arrivals), but airport-hour baseline calibration is pending so no peer-normalcy inference is made.";
         }
         if ("LOCAL_WX_CLEAR_NO_NAS".equals(corroboration)) {
             String sigmetNote = hasSigmet
@@ -232,12 +241,14 @@ public class DisruptionRuleEngine {
         String strippedNegations = NEGATED_EXCUSE.matcher(airlineNotice).replaceAll(" ");
         String lower = strippedNegations.toLowerCase(Locale.ROOT);
 
+        boolean explicitlyNegatesRotation = NEGATED_ROTATION.matcher(airlineNotice).find();
+
         boolean claimsUpstreamRotation = lower.contains("incoming aircraft") || lower.contains("inbound aircraft")
                 || lower.contains("inbound flight") || lower.contains("inbound plane")
                 || lower.contains("previous flight") || lower.contains("late-arriving")
                 || lower.contains("late arriving") || lower.contains("aircraft rotation")
                 || lower.contains("prior leg")
-                || (mentionedHubs != null && !mentionedHubs.isEmpty());
+                || (!explicitlyNegatesRotation && mentionedHubs != null && !mentionedHubs.isEmpty());
         if (claimsUpstreamRotation) {
             return "UPSTREAM_ROTATION";
         }
@@ -306,23 +317,31 @@ public class DisruptionRuleEngine {
         return "EXCUSE_UNSPECIFIED_CAUSE";
     }
 
-    private static String evaluateKnownHazardSignal(List<EnrouteWeatherHazard> hazards, Instant scheduledOut) {
-        if (hazards == null || hazards.isEmpty()) {
-            return "NO_KNOWN_FORECAST_HAZARD";
-        }
-        boolean preForecasted = false;
-        boolean sigmetPresent = false;
-        for (EnrouteWeatherHazard hazard : hazards) {
-            if ("SIGMET".equals(hazard.getHazardType())) {
-                sigmetPresent = true;
-            } else if (scheduledOut != null && hazard.getIssuedAt() != null
-                    && Duration.between(hazard.getIssuedAt(), scheduledOut).toHours() >= 6) {
-                preForecasted = true;
+    private static String evaluateKnownHazardSignal(
+            List<EnrouteWeatherHazard> hazards, Instant scheduledOut, Instant referenceNow) {
+        if (hazards != null && !hazards.isEmpty()) {
+            boolean preForecasted = false;
+            boolean sigmetPresent = false;
+            for (EnrouteWeatherHazard hazard : hazards) {
+                if ("HISTORICAL_HAZARD_UNAVAILABLE".equals(hazard.getHazardType())) {
+                    return "HISTORICAL_HAZARD_UNAVAILABLE";
+                }
+                if ("SIGMET".equals(hazard.getHazardType())) {
+                    sigmetPresent = true;
+                } else if (scheduledOut != null && hazard.getIssuedAt() != null
+                        && Duration.between(hazard.getIssuedAt(), scheduledOut).toHours() >= 6) {
+                    preForecasted = true;
+                }
             }
+            if (preForecasted) return "FORECASTED_BEFORE_DEPARTURE";
+            if (sigmetPresent) return "ENROUTE_HAZARD_PRESENT";
+            return "SUDDEN_OR_SHORT_LEAD_FORECAST";
         }
-        if (preForecasted) return "FORECASTED_BEFORE_DEPARTURE";
-        if (sigmetPresent) return "ENROUTE_HAZARD_PRESENT";
-        return "SUDDEN_OR_SHORT_LEAD_FORECAST";
+        Instant now = referenceNow != null ? referenceNow : Instant.now();
+        if (scheduledOut != null && scheduledOut.isBefore(now.minus(Duration.ofHours(6)))) {
+            return "HISTORICAL_HAZARD_UNAVAILABLE";
+        }
+        return "NO_KNOWN_FORECAST_HAZARD";
     }
 
     private static boolean isSevereWeather(WeatherObservation wx) {
@@ -331,7 +350,9 @@ public class DisruptionRuleEngine {
         if ("IFR".equals(cat) || "LIFR".equals(cat)) return true;
         if (wx.getWindGustKt() != null && wx.getWindGustKt() >= 30) return true;
         String phenomenon = wx.getWxString() == null ? "" : wx.getWxString().toUpperCase(Locale.ROOT);
-        return phenomenon.contains("TS") || phenomenon.contains("FZ") || phenomenon.contains("GR");
+        return phenomenon.contains("TS") || phenomenon.contains("FZ") || phenomenon.contains("GR")
+                || phenomenon.contains("+SN") || phenomenon.contains("SQ")
+                || phenomenon.contains("WS") || phenomenon.contains("VA");
     }
 
     private static boolean isWeatherPresent(WeatherObservation wx) {

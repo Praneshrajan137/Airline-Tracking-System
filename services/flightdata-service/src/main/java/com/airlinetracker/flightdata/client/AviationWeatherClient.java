@@ -143,9 +143,20 @@ public class AviationWeatherClient {
             return DemoTelemetryFixtures.hazardsFor(ident, origin, dest);
         }
 
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        // NOAA TAF and SIGMET REST APIs expose current/live advisories only (no historical query).
+        // Refuse to evaluate current advisories against flights >6h in the past to avoid false "NO_KNOWN_FORECAST_HAZARD".
+        if (scheduledOut != null && scheduledOut.isBefore(now.minus(Duration.ofHours(6)))) {
+            return List.of(EnrouteWeatherHazard.builder()
+                    .hazardType("HISTORICAL_HAZARD_UNAVAILABLE")
+                    .areaOrAirport((origin != null ? origin : "UNK") + "-" + (dest != null ? dest : "UNK"))
+                    .phenomenon("No historical TAF/SIGMET feed available")
+                    .summary("NOAA AviationWeather TAF/SIGMET endpoints return active advisories only; historical forecast/corridor coverage requires archived Stage 2 bundles.")
+                    .build());
+        }
+
         List<String> ids = List.of(origin, dest).stream().filter(Objects::nonNull).distinct().toList();
         String cacheKey = "HAZ|" + String.join(",", ids);
-        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         CachedHazardsPayload cached = hazardCache.get(cacheKey);
         if (cached != null && now.isBefore(cached.expiresAt())) {
             return cached.hazards();

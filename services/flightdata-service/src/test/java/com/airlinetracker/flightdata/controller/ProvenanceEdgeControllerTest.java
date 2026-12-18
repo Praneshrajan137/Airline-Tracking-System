@@ -180,5 +180,15 @@ class ProvenanceEdgeControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"ident\":\"DAL777\",\"origin\":\"LAX\",\"destination\":\"JFK\",\"airline_notice\":\"Delayed due to weather at JFK\"}"))
                 .andExpect(status().isOk());
+
+        // Verify fail-closed 503 when requireB2bApiKey=true and key is blank (production guard)
+        var unconfiguredProdController = new ProvenanceEdgeController(
+                flightDataService, "http://localhost:" + wireMock.port(), false, "", true);
+        var prodMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(unconfiguredProdController).build();
+        prodMvc.perform(post("/api/v1/corroborate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ident\":\"DAL777\",\"origin\":\"LAX\",\"destination\":\"JFK\"}"))
+                .andExpect(status().isServiceUnavailable());
     }
 }

@@ -10,7 +10,7 @@ import com.airlinetracker.contracts.WeatherObservation;
 import com.airlinetracker.flightdata.client.AviationWeatherClient;
 import com.airlinetracker.flightdata.client.FaaNasStatusClient;
 import com.airlinetracker.flightdata.client.FlightAwareClient;
-import com.airlinetracker.flightdata.client.OpenSkyTrafficClient;
+import com.airlinetracker.flightdata.client.PeerTrafficProvider;
 import com.airlinetracker.flightdata.exception.FlightNotFoundException;
 import com.airlinetracker.flightdata.exception.RateLimitExceededException;
 import com.airlinetracker.flightdata.exception.RateLimitUnavailableException;
@@ -54,6 +54,9 @@ import java.util.regex.Pattern;
 public class FlightDataService {
     private static final String STALE_CACHE_NAME = "flight-candidates-stale";
     private static final Pattern FOUR_LETTER = Pattern.compile("\\b([A-Z]{4})\\b");
+    private static final Pattern NEGATED_ROTATION = Pattern.compile(
+            "\\b(?:not|never|no|without|unrelated to|rather than|instead of)\\s+(?:an?\\s+|the\\s+|due to\\s+|caused by\\s+|from\\s+|because of\\s+)?(?:late[- ]arriving\\s+)?(?:inbound aircraft|incoming aircraft|inbound flight|inbound plane|previous flight|prior leg|aircraft rotation)\\b[^.;\\n]*",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern CONTEXT_IATA = Pattern.compile(
             "(?i)(?:\\bat|\\bin|\\bfrom|\\bthrough|\\bvia|\\binto|\\bnear|\\()\\s*(?-i:([A-Z]{3}))\\b");
     private static final Set<String> NON_AIRPORT_THREE = Set.of(
@@ -67,7 +70,7 @@ public class FlightDataService {
     private final KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate;
     private final CacheManager cacheManager;
     private final TelemetryArchiveService archiveService;
-    private final OpenSkyTrafficClient openSkyClient;
+    private final PeerTrafficProvider peerTrafficProvider;
     private final CircuitBreaker circuitBreaker;
     private final Counter cacheMissCounter;
     private final Counter cacheHitCounter;
@@ -87,10 +90,10 @@ public class FlightDataService {
             CircuitBreakerRegistry cbRegistry,
             ObjectProvider<CacheManager> cacheManagerProvider,
             ObjectProvider<TelemetryArchiveService> archiveServiceProvider,
-            ObjectProvider<OpenSkyTrafficClient> openSkyClientProvider) {
+            ObjectProvider<PeerTrafficProvider> peerTrafficProvider) {
         this(flightAwareClient, weatherClient, nasStatusClient, kafkaTemplate,
                 meterRegistry, cbRegistry, cacheManagerProvider.getIfAvailable(),
-                archiveServiceProvider.getIfAvailable(), openSkyClientProvider.getIfAvailable());
+                archiveServiceProvider.getIfAvailable(), peerTrafficProvider.getIfAvailable());
     }
 
     public FlightDataService(
@@ -138,14 +141,14 @@ public class FlightDataService {
             CircuitBreakerRegistry cbRegistry,
             CacheManager cacheManager,
             TelemetryArchiveService archiveService,
-            OpenSkyTrafficClient openSkyClient) {
+            PeerTrafficProvider peerTrafficProvider) {
         this.flightAwareClient = flightAwareClient;
         this.weatherClient = weatherClient;
         this.nasStatusClient = nasStatusClient;
         this.kafkaTemplate = kafkaTemplate;
         this.cacheManager = cacheManager;
         this.archiveService = archiveService;
-        this.openSkyClient = openSkyClient;
+        this.peerTrafficProvider = peerTrafficProvider;
         this.circuitBreaker = cbRegistry.circuitBreaker("flightAwareApi",
                 CircuitBreakerConfig.custom().failureRateThreshold(50).slidingWindowSize(5)
                         .minimumNumberOfCalls(5).waitDurationInOpenState(Duration.ofSeconds(30))
@@ -259,8 +262,8 @@ public class FlightDataService {
         List<WeatherObservation> hubWeather = fetchHubWeather(flightData.getIdent(), mentionedHubs, origStart, origEnd);
         List<EnrouteWeatherHazard> enrouteHazards = weatherClient.getForecastAndEnrouteHazards(
                 flightData.getIdent(), origin, destination, origStart);
-        PeerTrafficCohort peerTraffic = openSkyClient != null
-                ? openSkyClient.fetchPeerCohort(
+        PeerTrafficCohort peerTraffic = peerTrafficProvider != null
+                ? peerTrafficProvider.fetchPeerCohort(
                         flightData.getIdent(), origin, destination, origStart, origEnd, destStart, destEnd)
                 : null;
 
@@ -400,7 +403,7 @@ public class FlightDataService {
         addExcludedCodeVariants(originCode, excluded);
         addExcludedCodeVariants(destCode, excluded);
 
-        String trimmed = notice.trim();
+        String trimmed = NEGATED_ROTATION.matcher(notice.trim()).replaceAll(" ");
         Set<String> hubs = new LinkedHashSet<>();
         Matcher four = FOUR_LETTER.matcher(trimmed);
         while (four.find() && hubs.size() < 2) {

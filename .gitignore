@@ -83,3 +83,10 @@ failsafe-reports/
 # Windows artifacts
 nul
 
+# Python bytecode & local ephemeral archive/backtest outputs
+**/__pycache__/
+*.pyc
+archive-out/
+bts-out/
+
+

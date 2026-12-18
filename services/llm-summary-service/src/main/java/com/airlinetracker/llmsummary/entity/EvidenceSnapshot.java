@@ -13,10 +13,14 @@ import java.time.Instant;
  * deterministic rule evaluation, and verified grounded brief.
  */
 @Entity
-@Table(name = "evidence_snapshots", indexes = {
-        @Index(name = "idx_evidence_ident", columnList = "ident"),
-        @Index(name = "idx_evidence_fa_flight_seq", columnList = "fa_flight_id,sequence_no")
-})
+@Table(name = "evidence_snapshots",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_evidence_fa_flight_seq", columnNames = {"fa_flight_id", "sequence_no"})
+        },
+        indexes = {
+                @Index(name = "idx_evidence_ident", columnList = "ident"),
+                @Index(name = "idx_evidence_fa_flight_seq", columnList = "fa_flight_id,sequence_no")
+        })
 @Data
 @Builder
 @NoArgsConstructor
@@ -71,6 +75,12 @@ public class EvidenceSnapshot {
 
     @Column(name = "brief_json", nullable = false, columnDefinition = "TEXT")
     private String briefJson;
+
+    @Column(name = "envelope_version", length = 24)
+    private String envelopeVersion;
+
+    @Column(name = "brief_hash", length = 64)
+    private String briefHash;
 
     @Column(name = "source_checked_at")
     private Instant sourceCheckedAt;

@@ -39,12 +39,22 @@ flightaware:
   base-url: ${FLIGHTAWARE_BASE_URL:https://aeroapi.flightaware.com/aeroapi}
   api-key: ${FLIGHTAWARE_API_KEY:}
 
+adsb:
+  provider: ${ADSB_PROVIDER:adsblol}
+  adsblol:
+    base-url: ${ADSBLOL_BASE_URL:https://api.adsb.lol}
+    enabled: ${ADSBLOL_ENABLED:true}
+    rate-limit:
+      calls-per-day: ${ADSBLOL_CALLS_PER_DAY:400}
+
 opensky:
   base-url: ${OPENSKY_BASE_URL:https://opensky-network.org/api}
   auth-url: ${OPENSKY_AUTH_URL:https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token}
   client-id: ${OPENSKY_CLIENT_ID:}
   client-secret: ${OPENSKY_CLIENT_SECRET:}
-  enabled: ${OPENSKY_ENABLED:true}
+  # Disabled by default: OpenSky ToS prohibit commercial and operational REST use without prior written license.
+  enabled: ${OPENSKY_ENABLED:false}
+  license-attested: ${OPENSKY_LICENSE_ATTESTED:false}
   rate-limit:
     calls-per-day: ${OPENSKY_CALLS_PER_DAY:80}
 

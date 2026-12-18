@@ -350,6 +350,10 @@ class FlightDataServiceTest {
         List<String> none = FlightDataService.extractMentionedHubAirports(
                 "Not weather at all; delayed for crew scheduling.", "KATL", "KJFK");
         assertThat(none).isEmpty();
+
+        List<String> negatedHub = FlightDataService.extractMentionedHubAirports(
+                "Not an inbound aircraft from DEN; maintenance replaced hydraulic valve.", "KATL", "KJFK");
+        assertThat(negatedHub).isEmpty();
     }
 }
 

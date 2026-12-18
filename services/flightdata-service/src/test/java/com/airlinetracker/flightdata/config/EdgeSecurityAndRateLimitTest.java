@@ -65,6 +65,8 @@ class EdgeSecurityAndRateLimitTest {
         mockMvc.perform(get("/api/v1/auth/login")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/flight/UAL123/arbitrary")).andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/flight/UAL123/arbitrary/future")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/actuator/prometheus").header("X-Forwarded-For", "203.0.113.10"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

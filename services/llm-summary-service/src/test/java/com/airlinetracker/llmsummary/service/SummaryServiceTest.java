@@ -378,6 +378,8 @@ class SummaryServiceTest {
         var verified = signer.verifyReceipt(receipt, hasher);
         assertThat(verified.isValid()).isTrue();
         assertThat(verified.isSha256Matches()).isTrue();
+        assertThat(verified.getEnvelopeVersion()).isEqualTo(EvidenceSigner.ENVELOPE_V3);
+        assertThat(verified.getBriefHashMatches()).isTrue();
         assertThat(verified.isSignatureValid()).isTrue();
         assertThat(verified.isTrustedSigner()).isTrue();
     }

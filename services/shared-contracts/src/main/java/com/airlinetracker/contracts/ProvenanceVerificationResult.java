@@ -48,6 +48,12 @@ public class ProvenanceVerificationResult implements Serializable {
     @JsonProperty("previous_evidence_hash")
     private String previousEvidenceHash;
 
+    @JsonProperty("envelope_version")
+    private String envelopeVersion;
+
+    @JsonProperty("brief_hash_matches")
+    private Boolean briefHashMatches;
+
     @JsonProperty("diagnostic")
     private String diagnostic;
 }

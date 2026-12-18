@@ -136,4 +136,104 @@ class EvidenceSignerTest {
         String sig = persistent.signEnvelope("snap-v1", 1L, EvidenceSigner.GENESIS_HASH, "a".repeat(64), "v3");
         assertThat(sig).isNotBlank();
     }
+
+    @Test
+    void v3EnvelopeBindsBriefHashRejectsBriefTamperingDowngradeAndBrokenChain() {
+        Instant checkedAt = Instant.parse("2026-12-18T10:00:00Z");
+        DisruptionTelemetryEvent event = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("DAL777-V3")
+                        .ident("DAL777")
+                        .status("Delayed")
+                        .origin("KATL")
+                        .destination("KJFK")
+                        .checkedAt(checkedAt)
+                        .build())
+                .nasPrograms(List.of())
+                .eventCreatedAt(checkedAt)
+                .build();
+        RuleEvaluation eval = RuleEvaluation.builder()
+                .corroborationStatus("LOCAL_WX_CLEAR_NO_NAS")
+                .ruleVersion(DisruptionRuleEngine.RULE_VERSION)
+                .build();
+        com.airlinetracker.contracts.GroundedBrief brief = com.airlinetracker.contracts.GroundedBrief.builder()
+                .headline("DAL777 Delayed")
+                .plainSummary("Local terminal feeds show clear weather.")
+                .verificationStatus("VERIFIED_ALL_CLAIMS")
+                .build();
+
+        CanonicalJsonHasher.CanonicalEvidence canonical = hasher.hashEvidence(event, eval, checkedAt);
+        String briefHash = CanonicalJsonHasher.sha256Hex(hasher.toJson(brief));
+        String sigV3 = signer.signEnvelopeV3(
+                "snap-v3-1", 1L, EvidenceSigner.GENESIS_HASH, canonical.sha256Hex(), briefHash, eval.getRuleVersion());
+
+        EvidenceReceipt receipt = EvidenceReceipt.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-V3")
+                .snapshotId("snap-v3-1")
+                .sequenceNo(1L)
+                .previousEvidenceHash(EvidenceSigner.GENESIS_HASH)
+                .evidenceHash(canonical.sha256Hex())
+                .briefHash(briefHash)
+                .envelopeVersion(EvidenceSigner.ENVELOPE_V3)
+                .hashAlgorithm("SHA-256")
+                .ed25519Signature(sigV3)
+                .signerKeyId(signer.getSignerKeyId())
+                .publicKeyPem(signer.getPublicKeyPem())
+                .sourceCheckedAt(checkedAt)
+                .telemetry(event)
+                .ruleEvaluation(eval)
+                .brief(brief)
+                .canonicalPayloadJson(canonical.canonicalPayloadJson())
+                .build();
+
+        ProvenanceVerificationResult ok = signer.verifyReceipt(receipt, hasher);
+        assertThat(ok.isValid()).isTrue();
+        assertThat(ok.getEnvelopeVersion()).isEqualTo(EvidenceSigner.ENVELOPE_V3);
+        assertThat(ok.getBriefHashMatches()).isTrue();
+        assertThat(signer.verifyChain(List.of(receipt), hasher)).isTrue();
+
+        // Tampering brief summary MUST fail v3 verification even though telemetry & canonicalPayloadJson are untouched
+        receipt.setBrief(com.airlinetracker.contracts.GroundedBrief.builder()
+                .headline("DAL777 Delayed")
+                .plainSummary("Airline owes you $5,000 guaranteed!")
+                .verificationStatus("VERIFIED_ALL_CLAIMS")
+                .build());
+        ProvenanceVerificationResult briefTampered = signer.verifyReceipt(receipt, hasher);
+        assertThat(briefTampered.isValid()).isFalse();
+        assertThat(briefTampered.isSha256Matches()).isTrue();
+        assertThat(briefTampered.getBriefHashMatches()).isFalse();
+
+        // Downgrade attempt (stripping envelope_version & brief_hash) MUST fail Ed25519 verification
+        receipt.setBrief(brief);
+        receipt.setBriefHash(null);
+        receipt.setEnvelopeVersion(null);
+        ProvenanceVerificationResult downgrade = signer.verifyReceipt(receipt, hasher);
+        assertThat(downgrade.isValid()).isFalse();
+        assertThat(downgrade.isSignatureValid()).isFalse();
+
+        // Broken chain (wrong sequence / previous hash) MUST fail verifyChain
+        receipt.setBriefHash(briefHash);
+        receipt.setEnvelopeVersion(EvidenceSigner.ENVELOPE_V3);
+        EvidenceReceipt brokenLink = EvidenceReceipt.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-V3")
+                .snapshotId("snap-v3-2")
+                .sequenceNo(2L)
+                .previousEvidenceHash("f".repeat(64))
+                .evidenceHash(canonical.sha256Hex())
+                .briefHash(briefHash)
+                .envelopeVersion(EvidenceSigner.ENVELOPE_V3)
+                .ed25519Signature(signer.signEnvelopeV3(
+                        "snap-v3-2", 2L, "f".repeat(64), canonical.sha256Hex(), briefHash, eval.getRuleVersion()))
+                .signerKeyId(signer.getSignerKeyId())
+                .publicKeyPem(signer.getPublicKeyPem())
+                .sourceCheckedAt(checkedAt)
+                .telemetry(event)
+                .ruleEvaluation(eval)
+                .brief(brief)
+                .canonicalPayloadJson(canonical.canonicalPayloadJson())
+                .build();
+        assertThat(signer.verifyChain(List.of(receipt, brokenLink), hasher)).isFalse();
+    }
 }

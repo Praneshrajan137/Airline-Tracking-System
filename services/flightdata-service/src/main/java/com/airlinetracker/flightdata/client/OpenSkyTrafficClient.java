@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.BodyInserters;
@@ -26,14 +27,19 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Queries OpenSky Network ADS-B airport departure/arrival cohorts ($0 open feed)
- * to check whether peer commercial flights operated normally in the exact delay window.
- * Supports optional OAuth2 client credentials and fails soft to UNAVAILABLE/OUT_OF_RANGE.
+ * Queries OpenSky Network ADS-B airport departure/arrival cohorts ONLY when explicitly
+ * enabled AND accompanied by a written commercial/operational license attestation.
+ *
+ * <p>OpenSky's Terms of Use prohibit commercial/for-profit use and operational REST API
+ * integrations without prior written authorization (opensky-network.org). Disabled by
+ * default; use {@link AdsbLolTrafficClient} (ODbL 1.0) for license-clean deployments.</p>
  */
 @Slf4j
 @Component
-public class OpenSkyTrafficClient {
+@ConditionalOnProperty(name = "adsb.provider", havingValue = "opensky")
+public class OpenSkyTrafficClient implements PeerTrafficProvider {
     private static final String SOURCE_NAME = "OpenSky Network ADS-B";
+    private static final String DATA_LICENSE = "LICENSE-ATTESTED-OPENSKY";
     private static final Duration TIMEOUT = Duration.ofSeconds(4);
     private static final Duration CACHE_TTL = Duration.ofMinutes(30);
     private static final int MAX_CACHE_ENTRIES = 500;
@@ -47,6 +53,7 @@ public class OpenSkyTrafficClient {
     private final String clientId;
     private final String clientSecret;
     private final boolean enabled;
+    private final boolean licenseAttested;
     private final boolean demoMode;
     private final int maxCallsPerDay;
     private final AtomicLong dayBucket = new AtomicLong(-1L);
@@ -60,14 +67,16 @@ public class OpenSkyTrafficClient {
             @Value("${opensky.auth-url:https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token}") String authUrl,
             @Value("${opensky.client-id:}") String clientId,
             @Value("${opensky.client-secret:}") String clientSecret,
-            @Value("${opensky.enabled:true}") boolean enabled,
+            @Value("${opensky.enabled:false}") boolean enabled,
+            @Value("${opensky.license-attested:false}") boolean licenseAttested,
             @Value("${demo.enabled:false}") boolean demoMode,
             @Value("${opensky.rate-limit.calls-per-day:80}") int maxCallsPerDay) {
         this(WebClient.builder().baseUrl(baseUrl).build(),
                 WebClient.builder().baseUrl(authUrl).build(),
-                clientId, clientSecret, enabled, demoMode, maxCallsPerDay);
+                clientId, clientSecret, enabled, licenseAttested, demoMode, maxCallsPerDay);
     }
 
+    /** Backwards-compatible constructor for tests (assumes licenseAttested matches enabled). */
     public OpenSkyTrafficClient(
             WebClient apiClient,
             WebClient authClient,
@@ -76,11 +85,24 @@ public class OpenSkyTrafficClient {
             boolean enabled,
             boolean demoMode,
             int maxCallsPerDay) {
+        this(apiClient, authClient, clientId, clientSecret, enabled, enabled, demoMode, maxCallsPerDay);
+    }
+
+    public OpenSkyTrafficClient(
+            WebClient apiClient,
+            WebClient authClient,
+            String clientId,
+            String clientSecret,
+            boolean enabled,
+            boolean licenseAttested,
+            boolean demoMode,
+            int maxCallsPerDay) {
         this.apiClient = apiClient;
         this.authClient = authClient;
         this.clientId = clientId == null ? "" : clientId.trim();
         this.clientSecret = clientSecret == null ? "" : clientSecret.trim();
         this.enabled = enabled;
+        this.licenseAttested = licenseAttested;
         this.demoMode = demoMode;
         this.maxCallsPerDay = Math.max(1, maxCallsPerDay);
     }
@@ -99,8 +121,15 @@ public class OpenSkyTrafficClient {
         if (demoMode) {
             return DemoTelemetryFixtures.peerTrafficFor(ident, origin, dest);
         }
-        if (!enabled || (origin == null && dest == null)) {
+        if (!enabled) {
             return unavailableCohort(origin, dest, null, null, "UNAVAILABLE");
+        }
+        if (!licenseAttested) {
+            log.warn("OpenSky client enabled without opensky.license-attested=true; blocking live call to respect OpenSky Terms of Use");
+            return unavailableCohort(origin, dest, null, null, "DISABLED_LICENSE_REQUIRED");
+        }
+        if (origin == null && dest == null) {
+            return unavailableCohort(null, null, null, null, "UNAVAILABLE");
         }
 
         Instant depAnchor = scheduledOut != null ? scheduledOut : actualOut;
@@ -134,14 +163,9 @@ public class OpenSkyTrafficClient {
         if (destArrs != null) destArrs.stream().limit(4).forEach(samples::add);
 
         int maxObserved = Math.max(depCount, arrCount);
-        String signal;
-        if (maxObserved >= 5) {
-            signal = "NORMAL_TRAFFIC_OPERATING";
-        } else if (maxObserved >= 1) {
-            signal = "REDUCED_TRAFFIC_OBSERVED";
-        } else {
-            signal = "NO_MOVEMENTS_OBSERVED";
-        }
+        // Never infer NORMAL_TRAFFIC_OPERATING from a fixed count (e.g., 5 ops/90m is near-halt at ATL/JFK/ORD).
+        // Emit UNSCORED_NO_AIRPORT_BASELINE until empirical airport-hour baseline percentiles are calibrated (Stage 3).
+        String signal = maxObserved == 0 ? "NO_MOVEMENTS_OBSERVED" : "UNSCORED_NO_AIRPORT_BASELINE";
 
         return PeerTrafficCohort.builder()
                 .originAirport(origin)
@@ -153,6 +177,7 @@ public class OpenSkyTrafficClient {
                 .windowEnd(depWinEnd)
                 .cohortSignal(signal)
                 .source(SOURCE_NAME)
+                .dataLicense(DATA_LICENSE)
                 .build();
     }
 

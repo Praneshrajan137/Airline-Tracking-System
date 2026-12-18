@@ -116,7 +116,7 @@ export default function DirectAuditPanel({ onAuditComplete }: DirectAuditPanelPr
     <form className="direct-audit-panel" onSubmit={handleSubmit} aria-label="Direct open-telemetry disruption audit">
       <h2 className="panel-heading">Direct Open-Telemetry Disruption &amp; Excuse Audit</h2>
       <p className="panel-subheading">
-        Verify any route and delay window directly against open NOAA METAR/TAF/SIGMET, FAA NAS, and OpenSky peer-traffic telemetry (zero FlightAware keys needed), and audit the airline&apos;s stated reason.
+        Verify any route and delay window directly against open NOAA METAR/TAF/SIGMET, FAA NAS, and license-clean ADS-B (adsb.lol ODbL 1.0) peer telemetry (zero FlightAware keys needed), and audit the airline&apos;s stated reason.
       </p>
       <div className="direct-grid">
         <label className="field-label">

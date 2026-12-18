@@ -46,13 +46,17 @@ function formatExcuseLabel(signal: string | null | undefined): string | null {
 function formatPeerTrafficLine(evidence: EvidenceReceipt): string | null {
   const peer = evidence.telemetry?.peer_traffic;
   if (!peer) return null;
-  if (peer.cohort_signal === 'OUT_OF_RANGE' || peer.cohort_signal === 'UNAVAILABLE') {
-    return `Peer Airport Traffic (${peer.source ?? 'OpenSky ADS-B'}): ${peer.cohort_signal}`;
+  const licenseTag = peer.data_license ? ` [${peer.data_license}]` : '';
+  if (peer.cohort_signal === 'OUT_OF_RANGE' || peer.cohort_signal === 'UNAVAILABLE' || peer.cohort_signal === 'DISABLED_LICENSE_REQUIRED') {
+    return `Peer Airport Traffic (${peer.source ?? 'ADS-B peer feed'}${licenseTag}): ${peer.cohort_signal}`;
   }
   const deps = peer.origin_departures_observed ?? '—';
   const arrs = peer.destination_arrivals_observed ?? '—';
   const samples = peer.sample_callsigns?.length ? ` (e.g., ${peer.sample_callsigns.slice(0, 3).join(', ')})` : '';
-  return `Peer Airport Traffic (${peer.cohort_signal}): ${deps} origin departures / ${arrs} destination arrivals observed in window${samples}`;
+  const baselineNote = peer.cohort_signal === 'UNSCORED_NO_AIRPORT_BASELINE'
+    ? ' — unscored pending airport-hour baseline'
+    : '';
+  return `Peer Airport Traffic (${peer.cohort_signal}${licenseTag}): ${deps} origin / ${arrs} dest observed${samples}${baselineNote}`;
 }
 
 function weatherLine(label: string, wx: WeatherObservation | null | undefined): string {
@@ -128,8 +132,9 @@ function buildDisputePacketMarkdown(evidence: EvidenceReceipt): string {
     ...(brief?.claims?.map((c) => `- **[${c.category}]** ${c.statement} _(${c.citations.join(', ')})_`) ?? ['- No structured claims available.']),
     ``,
     `## 6. Cryptographic Provenance Envelope`,
-    `- **Canonical Payload Algorithm:** ${evidence.hash_algorithm || 'SHA-256'}`,
+    `- **Canonical Payload Algorithm:** ${evidence.hash_algorithm || 'SHA-256'} (${evidence.envelope_version || 'flighttruth-v2'})`,
     `- **Evidence Hash:** \`${evidence.evidence_hash}\``,
+    ...(evidence.brief_hash ? [`- **Brief Hash (bound in v3 envelope):** \`${evidence.brief_hash}\``] : []),
     `- **Chain Sequence / Previous Hash:** #${evidence.sequence_no ?? 1} / \`${evidence.previous_evidence_hash ?? 'GENESIS'}\``,
     `- **Ed25519 Key ID:** \`${evidence.signer_key_id ?? 'N/A'}\``,
     `- **Ed25519 Signature:** \`${evidence.ed25519_signature ?? 'N/A'}\``,

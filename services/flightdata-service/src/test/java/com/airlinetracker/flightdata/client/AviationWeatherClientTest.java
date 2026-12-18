@@ -172,42 +172,47 @@ class AviationWeatherClientTest {
 
     @Test
     void parsesTafKnownHazardsAndCorridorIntersectingSigmets() {
-        Instant dep = Instant.parse("2026-12-18T14:00:00Z");
+        Instant dep = Instant.now().plusSeconds(3600L);
         stubFor(get(urlPathEqualTo("/taf"))
                 .withQueryParam("ids", equalTo("KATL,KJFK"))
                 .willReturn(okJson("""
                         [
                           {
                             "icaoId": "KJFK",
-                            "issueTime": "2026-12-18T05:30:00Z",
-                            "validTimeFrom": "2026-12-18T06:00:00Z",
-                            "validTimeTo": "2026-12-19T06:00:00Z",
+                            "issueTime": "%s",
+                            "validTimeFrom": "%s",
+                            "validTimeTo": "%s",
                             "rawTAF": "TAF KJFK 180530Z 1806/1906 04020G32KT 1SM +TSRA OVC005",
                             "fcsts": [{"wxString": "+TSRA", "visib": "1", "clouds": [{"cover": "OVC", "base": 500}]}]
                           }
                         ]
-                        """)));
+                        """.formatted(
+                                dep.minusSeconds(8 * 3600L),
+                                dep.minusSeconds(7 * 3600L),
+                                dep.plusSeconds(12 * 3600L)))));
         stubFor(get(urlPathEqualTo("/sigmet"))
                 .willReturn(okJson("""
                         [
                           {
                             "icaoId": "KZDC",
                             "hazard": "CONVECTIVE",
-                            "validTimeFrom": "2026-12-18T13:00:00Z",
-                            "validTimeTo": "2026-12-18T17:00:00Z",
+                            "validTimeFrom": "%s",
+                            "validTimeTo": "%s",
                             "rawAirSigmet": "CONVECTIVE SIGMET 42E VA NC",
                             "coords": [{"lat": 37.5, "lon": -78.0}, {"lat": 38.0, "lon": -77.5}]
                           },
                           {
                             "icaoId": "KZSE",
                             "hazard": "TURB",
-                            "validTimeFrom": "2026-12-18T13:00:00Z",
-                            "validTimeTo": "2026-12-18T17:00:00Z",
+                            "validTimeFrom": "%s",
+                            "validTimeTo": "%s",
                             "rawAirSigmet": "SIGMET PACIFIC NW",
                             "coords": [{"lat": 47.4, "lon": -122.3}]
                           }
                         ]
-                        """)));
+                        """.formatted(
+                                dep.minusSeconds(3600L), dep.plusSeconds(3 * 3600L),
+                                dep.minusSeconds(3600L), dep.plusSeconds(3 * 3600L)))));
 
         var hazards = client.getForecastAndEnrouteHazards("DAL777", "KATL", "KJFK", dep);
 
@@ -216,5 +221,15 @@ class AviationWeatherClientTest {
         assertThat(hazards.get(0).getAreaOrAirport()).isEqualTo("KJFK");
         assertThat(hazards.get(1).getHazardType()).isEqualTo("SIGMET");
         assertThat(hazards.get(1).getPhenomenon()).isEqualTo("CONVECTIVE");
+    }
+
+    @Test
+    void refusesLiveTafAndSigmetForFlightsMoreThanSixHoursInThePast() {
+        Instant oldFlight = Instant.now().minusSeconds(12 * 3600L);
+        var hazards = client.getForecastAndEnrouteHazards("DAL777", "KATL", "KJFK", oldFlight);
+        assertThat(hazards).hasSize(1);
+        assertThat(hazards.get(0).getHazardType()).isEqualTo("HISTORICAL_HAZARD_UNAVAILABLE");
+        verify(0, getRequestedFor(urlPathEqualTo("/taf")));
+        verify(0, getRequestedFor(urlPathEqualTo("/sigmet")));
     }
 }

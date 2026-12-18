@@ -212,7 +212,49 @@ class DisruptionRuleEngineTest {
         assertThat(negEval.getExcuseConsistencySignal()).isEqualTo("EXCUSE_NON_WEATHER_CLAIM");
         assertThat(negEval.getPeerTrafficSignal()).isEqualTo("NORMAL_TRAFFIC_OPERATING");
         assertThat(negEval.getKnownHazardSignal()).isEqualTo("FORECASTED_BEFORE_DEPARTURE");
-        assertThat(negEval.getCoverageCaveat()).contains("OpenSky ADS-B recorded normal peer operations");
+        assertThat(negEval.getCoverageCaveat()).contains("Baseline-scored ADS-B peer feed recorded normal operations");
+        assertThat(negEval.getJurisdictionNote()).contains("preserves EUR 250/400/600").doesNotContain("EUR 300");
+
+        // 1b. Negated upstream rotation phrase MUST NOT trigger UPSTREAM_ROTATION
+        DisruptionTelemetryEvent negatedRotation = DisruptionTelemetryEvent.builder()
+                .flight(negatedWeather.getFlight())
+                .originWeather(negatedWeather.getOriginWeather())
+                .destinationWeather(negatedWeather.getDestinationWeather())
+                .mentionedHubAirports(List.of("KDEN"))
+                .nasPrograms(List.of())
+                .coverageFlags(negatedWeather.getCoverageFlags())
+                .airlineNoticeText("Not an inbound aircraft from DEN; maintenance team replaced valve.")
+                .build();
+        RuleEvaluation negRotEval = engine.evaluate(negatedRotation);
+        assertThat(negRotEval.getParsedExcuseCategory()).isEqualTo("CARRIER_OPS");
+
+        // 1c. Negated weather + positive inbound aircraft MUST still detect UPSTREAM_ROTATION
+        DisruptionTelemetryEvent posRotation = DisruptionTelemetryEvent.builder()
+                .flight(negatedWeather.getFlight())
+                .originWeather(negatedWeather.getOriginWeather())
+                .destinationWeather(negatedWeather.getDestinationWeather())
+                .mentionedHubAirports(List.of("KDEN"))
+                .nasPrograms(List.of())
+                .coverageFlags(negatedWeather.getCoverageFlags())
+                .airlineNoticeText("Not weather; inbound aircraft delayed in DEN.")
+                .build();
+        assertThat(engine.evaluate(posRotation).getParsedExcuseCategory()).isEqualTo("UPSTREAM_ROTATION");
+
+        // 1d. Past flight >6h with empty hazard list MUST emit HISTORICAL_HAZARD_UNAVAILABLE
+        DisruptionTelemetryEvent pastNoHazard = DisruptionTelemetryEvent.builder()
+                .flight(FlightData.builder()
+                        .faFlightId("DAL777-PAST-HAZ")
+                        .ident("DAL777")
+                        .status("Delayed")
+                        .origin("KATL")
+                        .destination("KJFK")
+                        .scheduledOut(base.minusSeconds(12 * 3600L))
+                        .actualOut(base.minusSeconds(9 * 3600L))
+                        .build())
+                .eventCreatedAt(base)
+                .nasPrograms(List.of())
+                .build();
+        assertThat(engine.evaluate(pastNoHazard).getKnownHazardSignal()).isEqualTo("HISTORICAL_HAZARD_UNAVAILABLE");
 
         // 2. Upstream hub rotation checks mentioned hub weather instead of rejecting hub airport
         DisruptionTelemetryEvent upstreamStorm = DisruptionTelemetryEvent.builder()

@@ -83,6 +83,8 @@ export interface PeerTrafficCohort {
   window_end?: string | null;
   cohort_signal: string | null;
   source: string | null;
+  data_license?: string | null;
+  baseline_p10_movements?: number | null;
 }
 
 export interface EnrouteWeatherHazard {
@@ -163,6 +165,8 @@ export interface EvidenceReceipt {
   ed25519_signature?: string | null;
   signer_key_id?: string | null;
   public_key_pem?: string | null;
+  envelope_version?: string | null;
+  brief_hash?: string | null;
 }
 
 export interface ProvenanceVerificationResult {
@@ -176,6 +180,8 @@ export interface ProvenanceVerificationResult {
   signer_key_id: string | null;
   sequence_no: number | null;
   previous_evidence_hash: string | null;
+  envelope_version?: string | null;
+  brief_hash_matches?: boolean | null;
   diagnostic: string;
 }
 
