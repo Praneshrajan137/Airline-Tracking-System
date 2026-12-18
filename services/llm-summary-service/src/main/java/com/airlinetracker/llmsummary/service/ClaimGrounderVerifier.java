@@ -31,25 +31,36 @@ import java.util.regex.Pattern;
 public class ClaimGrounderVerifier {
     private static final Pattern FOUR_LETTER_TOKEN = Pattern.compile("\\b[A-Z]{4}\\b");
     private static final Pattern CONTEXT_IATA_PREFIX = Pattern.compile(
-            "(?:\\bat|\\bto|\\bfrom|\\binto|\\bvia|\\bnear|\\baround|\\bairport|\\bdiverted to|\\bdeparted|\\barrived|\\blanding at|\\bclosed at|\\()\\s*([A-Z]{3})\\b");
+            "(?i)(?:\\bat|\\bin|\\bto|\\bfrom|\\binto|\\bvia|\\bthrough|\\bover|\\bacross|\\bnear|\\baround|\\bairport|\\bdiverted to|\\bdeparted|\\barrived|\\blanding at|\\bclosed at|\\()\\s*(?-i:([A-Z]{3}))\\b");
     private static final Pattern CONTEXT_IATA_SUFFIX = Pattern.compile(
             "\\b([A-Z]{3})\\s+(?:airport|tower|runway|metar|weather|ground stop|ground delay)\\b");
     private static final Pattern FLIGHT_IDENT_TOKEN = Pattern.compile("\\b[A-Z]{2,3}\\d{1,4}\\b");
     private static final Pattern EURO_AMOUNT_TOKEN = Pattern.compile(
             "(?:€|EUR\\s*)(\\d{2,4})\\b|\\b(\\d{2,4})\\s*(?:€|EUR)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern USD_PAYOUT_TOKEN = Pattern.compile(
-            "(?:\\$\\s*\\d{2,4}|USD\\s*\\d{2,4})\\s*(?:compensation|payout|reimbursement|owed|entitled)",
+            "(?:\\$\\s*\\d{2,4}|USD\\s*\\d{2,4})\\s*(?:compensation|payout|reimbursement|owed|entitled)|\\b(?:owed|compensation|payout|reimbursement|entitled(?:\\s+to)?|receive)(?:\\s+(?:of|to))?\\s+(?:\\$\\s*\\d{2,4}|USD\\s*\\d{2,4})\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern DELAY_MIN_AFTER = Pattern.compile(
             "\\b(\\d{1,4})\\s*(?:min|mins|minute|minutes)\\s+(?:late|delay|delayed|behind)\\b",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern DELAY_MIN_HYPHEN = Pattern.compile(
+            "\\b(\\d{1,4})-(?:min|mins|minute|minutes?)\\s+(?:delay|delayed|late|behind)\\b",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern DELAY_MIN_BEFORE = Pattern.compile(
             "\\b(?:delayed|delay of|late by|delayed by)\\s+(\\d{1,4})\\s*(?:min|mins|minute|minutes)\\b",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern DELAY_HOURS = Pattern.compile(
+            "\\b(\\d{1,2}(?:\\.\\d+)?)\\s*(?:hr|hrs|hour|hours?)\\s+(?:late|delay|delayed|behind)\\b|\\b(?:delayed|delay of|late by|delayed by)\\s+(\\d{1,2}(?:\\.\\d+)?)\\s*(?:hr|hrs|hour|hours?)\\b",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern VISIBILITY_SM = Pattern.compile(
-            "\\b(\\d+(?:\\.\\d+)?)\\s*(?:SM|statute miles?)\\b", Pattern.CASE_INSENSITIVE);
+            "\\b(\\d+\\s+\\d+/\\d+|\\d+/\\d+|\\d+(?:\\.\\d+)?)\\s*(?:SM|statute miles?)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern WIND_KTS = Pattern.compile(
             "(?<![><=]\\s{0,2})\\b(\\d{1,3})\\s*(?:kt|kts|knots?)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIND_MPH = Pattern.compile(
+            "\\b(\\d{1,3})\\s*mph\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AFFIRMATIVE_CLEAR_CONTRADICTION = Pattern.compile(
+            "\\b(?:ground stop|ground delay program|severe weather at|thunderstorms? caused|blizzard caused|hurricane at)\\b",
+            Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> NON_AIRPORT_FOUR_LETTER = Set.of(
             "NOAA", "MVFR", "LIFR", "NULL", "NONE", "DEMO", "JSON", "HTTP", "USDO", "TRUE",
@@ -281,17 +292,23 @@ public class ClaimGrounderVerifier {
             }
         }
 
-        validateAirports(text, flight, violations);
+        validateAirports(text, event, violations);
         validateFlightIdents(text, flight, violations);
         validateNumbersAgainstTelemetry(text, event, evaluation, violations);
         validateCurrencyAndLegalClaims(text, lower, evaluation, violations);
         validateWeatherAndNasConsistency(lower, evaluation, violations);
     }
 
-    private static void validateAirports(String text, FlightData flight, List<String> violations) {
+    private static void validateAirports(String text, DisruptionTelemetryEvent event, List<String> violations) {
+        FlightData flight = event.getFlight();
         Set<String> allowedCodes = new LinkedHashSet<>();
         addAirportCodeVariants(flight.getOrigin(), allowedCodes);
         addAirportCodeVariants(flight.getDestination(), allowedCodes);
+        if (event.getMentionedHubAirports() != null) {
+            for (String hub : event.getMentionedHubAirports()) {
+                addAirportCodeVariants(hub, allowedCodes);
+            }
+        }
 
         Matcher fourMatcher = FOUR_LETTER_TOKEN.matcher(text);
         while (fourMatcher.find()) {
@@ -355,7 +372,9 @@ public class ClaimGrounderVerifier {
         }
 
         checkDelayMinutes(DELAY_MIN_AFTER.matcher(text), allowedDelays, violations);
+        checkDelayMinutes(DELAY_MIN_HYPHEN.matcher(text), allowedDelays, violations);
         checkDelayMinutes(DELAY_MIN_BEFORE.matcher(text), allowedDelays, violations);
+        checkDelayHours(DELAY_HOURS.matcher(text), allowedDelays, violations);
 
         List<Double> allowedVis = new ArrayList<>();
         if (event.getOriginWeather() != null && event.getOriginWeather().getVisibilityStatuteMi() != null) {
@@ -366,7 +385,8 @@ public class ClaimGrounderVerifier {
         }
         Matcher visMatcher = VISIBILITY_SM.matcher(text);
         while (visMatcher.find()) {
-            double claimed = Double.parseDouble(visMatcher.group(1));
+            Double claimed = parseNumericOrFraction(visMatcher.group(1));
+            if (claimed == null) continue;
             boolean matches = allowedVis.stream().anyMatch(v -> Math.abs(v - claimed) <= 0.25);
             if (!matches) {
                 violations.add("FABRICATED_VISIBILITY:" + visMatcher.group(1));
@@ -383,6 +403,50 @@ public class ClaimGrounderVerifier {
                 violations.add("FABRICATED_WIND_KT:" + claimed);
             }
         }
+        Matcher mphMatcher = WIND_MPH.matcher(text);
+        while (mphMatcher.find()) {
+            int mph = Integer.parseInt(mphMatcher.group(1));
+            long approxKt = Math.round(mph * 0.868976);
+            boolean matches = allowedWinds.stream().anyMatch(w -> Math.abs(w - approxKt) <= 3L);
+            if (!matches) {
+                violations.add("FABRICATED_WIND_MPH:" + mph);
+            }
+        }
+    }
+
+    private static void checkDelayHours(Matcher matcher, Set<Long> allowedDelays, List<String> violations) {
+        while (matcher.find()) {
+            String raw = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            if (raw == null) continue;
+            long claimedMin = Math.round(Double.parseDouble(raw) * 60.0);
+            boolean matches = allowedDelays.stream().anyMatch(a -> Math.abs(a - claimedMin) <= 15L);
+            if (!matches) {
+                violations.add("FABRICATED_DELAY_HOURS:" + raw);
+            }
+        }
+    }
+
+    private static Double parseNumericOrFraction(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.trim();
+        try {
+            if (trimmed.contains(" ")) {
+                String[] parts = trimmed.split("\\s+", 2);
+                return Double.parseDouble(parts[0]) + parseSimpleFraction(parts[1]);
+            }
+            if (trimmed.contains("/")) {
+                return parseSimpleFraction(trimmed);
+            }
+            return Double.parseDouble(trimmed);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static double parseSimpleFraction(String frac) {
+        String[] parts = frac.split("/", 2);
+        double denom = Double.parseDouble(parts[1]);
+        return denom == 0.0 ? 0.0 : Double.parseDouble(parts[0]) / denom;
     }
 
     private static void checkDelayMinutes(Matcher matcher, Set<Long> allowedDelays, List<String> violations) {
@@ -440,11 +504,16 @@ public class ClaimGrounderVerifier {
     private static void validateWeatherAndNasConsistency(
             String lower, RuleEvaluation evaluation, List<String> violations) {
         String status = evaluation.getCorroborationStatus();
-        if ("LOCAL_WX_CLEAR_NO_NAS".equals(status)
-                && (lower.contains("severe weather at") || lower.contains("ground stop at")
-                        || lower.contains("ground delay program") || lower.contains("thunderstorms caused")
-                        || lower.contains("blizzard caused") || lower.contains("hurricane at"))) {
-            violations.add("CONTRADICTORY_WEATHER_OR_NAS_CLAIM");
+        if ("LOCAL_WX_CLEAR_NO_NAS".equals(status)) {
+            Matcher contradiction = AFFIRMATIVE_CLEAR_CONTRADICTION.matcher(lower);
+            while (contradiction.find()) {
+                String prefix = lower.substring(Math.max(0, contradiction.start() - 40), contradiction.start());
+                if (!prefix.contains("no ") && !prefix.contains("without ") && !prefix.contains("zero ")
+                        && !prefix.contains("not ") && !prefix.contains("nor ")) {
+                    violations.add("CONTRADICTORY_WEATHER_OR_NAS_CLAIM");
+                    break;
+                }
+            }
         }
         if ("INCONCLUSIVE_COVERAGE".equals(status)
                 && (lower.contains("proven airline fault") || lower.contains("no weather or atc anywhere")
@@ -484,15 +553,12 @@ public class ClaimGrounderVerifier {
     }
 
     private static String inferClaimedCause(DisruptionTelemetryEvent event) {
-        String notice = event.getAirlineNoticeText();
-        if (notice == null || notice.isBlank()) return "NONE";
-        String lower = notice.toLowerCase(Locale.ROOT);
-        if (lower.contains("weather") || lower.contains("storm") || lower.contains("fog") || lower.contains("wind")) {
-            return "WEATHER";
+        String parsed = DisruptionRuleEngine.parseExcuseCategory(
+                event.getAirlineNoticeText(), event.getMentionedHubAirports());
+        if (!"CARRIER_OPS".equals(parsed)) {
+            return parsed;
         }
-        if (lower.contains("atc") || lower.contains("air traffic") || lower.contains("ground stop") || lower.contains("faa")) {
-            return "ATC";
-        }
+        String lower = event.getAirlineNoticeText() == null ? "" : event.getAirlineNoticeText().toLowerCase(Locale.ROOT);
         if (lower.contains("maintenance") || lower.contains("mechanical") || lower.contains("technical")) {
             return "MECHANICAL";
         }
