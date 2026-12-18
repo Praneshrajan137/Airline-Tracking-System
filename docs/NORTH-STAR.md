@@ -1,19 +1,19 @@
-# FlightTruth v3 — North Star & Living Judgment Ledger
+# Open Airspace Evidence Commons / FlightTruth (v4 — D2 North Star)
 
-*(Maintained under Section 6: "Leave it wiser" — keep this file where the next engineer, founder, or hiring committee looks first.)*
+*(Maintained under Section 6: "Leave it wiser" — keep this file where the next engineer, founder, or hiring committee looks first. Note: brand name `FlightTruth` already exists at `flighttruth.com`; rename decision deferred to owner.)*
 
 ---
 
-## 1. One-Page North Star
+## 1. One-Page North Star (D2)
 
-- **Purpose (Why it exists):** End the evidentiary asymmetry where airlines dismiss delayed/cancelled passengers with vague `"weather/ATC"` excuses while transient federal airspace records expire (`30 days` for NOAA METAR/TAF; `0 days` historical API for FAA NAS Status), native OS wallets only show gates, and generic AI chatbots hallucinate causes or payouts.
-- **Mission (What it does, and for whom):** For disrupted travelers (protecting US DOT cash refunds and credit-card/EU261 claims) and B2B ClaimTech / InsurTech adjudicators (`POST /api/v1/corroborate`, `$0` FlightAware API redistribution), FlightTruth continuously archives FAA NAS advisories **plus `0`-program clear-sky heartbeats**, aligns NOAA `METAR`/`TAF`/`SIGMET` and OpenSky ADS-B peer airport traffic cohorts to the flight window, audits airline notices (including negated and upstream-hub excuses) inside a fail-closed verifier, and exports zero-trust `Ed25519`-signed proof packets + Carrier Delay Verification Letter templates.
-- **Vision (What changes if it succeeds):** A traveler at the gate avoids accidentally forfeiting a cash refund by tapping rebook and leaves with court/adjuster-ready proof (peer flights operating, Known-Hazard forecast timing, signed evidence), while ClaimTech and card-benefit teams adjudicate disputes on archived ground truth at near-zero marginal cost.
+- **Purpose (Why it exists):** End silent evidentiary asymmetry in air travel by preserving **uneditable, independently timestamped public airspace truth** before federal feeds expire — and stating plainly what sensors *cannot* prove.
+- **Mission (What it does, and for whom):** Continuously archive raw, license-clean airspace records (`FAA NAS XML`, `FAA ATCSCC` advisory listings, `NOAA METAR/TAF/SIGMET`, and `adsb.lol` **ODbL 1.0** traces) with **FreeTSA RFC 3161 `.tsr` notarization** (`.github/workflows/airspace-archive.yml`); empirically calibrate corroboration and airport-hour baselines against **US DOT/BTS On-Time Performance** delay-cause ground truth (`.github/workflows/bts-backtest.yml`); and serve a tamper-evident **`flighttruth-v3` Ed25519** API + dispute-packet UI whose LLM excuse parsing is audited honestly.
+- **Vision (What changes if it succeeds):** Months after a disruption, any traveler, journalist, regulator, or ClaimTech adjudicator can verify offline — without trusting our server — what FAA advisories and NOAA weather actually showed, alongside empirically measured false-accusation rates.
 - **Values It Will Not Trade Away:**
-  1. **Zero false blame:** Unarchived past FAA windows MUST emit `US_FAA_PAST_UNARCHIVED` -> `INCONCLUSIVE_COVERAGE` (never false clear-ATC accusations); standing LAX/HNL GA/VTOL NOTAMs remain `NON_COMMERCIAL_NOTAM`.
-  2. **Zero-trust cryptography:** Never mark a receipt signed by an untrusted embedded key `valid: true` (`trusted_signer=false`), and fail fast rather than silently rotating a missing public keypair.
-  3. **Fail-closed AI verification:** Reject unstructured prose, fabricated airports (while allowing explicitly corroborated hub mentions), hyphenated/hour delay fabrications, `1/2 SM` / `mph` metric fabrications, post-word USD payouts, and prompt injections (`llm_grounding_rejections`).
-  4. **Honest measurements:** Measure real unverified baseline escape rates (`DisruptionEvalBenchmarkTest` 50-scenario corpus + 240-mutation property fuzzing) and strictly separate local targeted verification from GitHub Actions container/JaCoCo/Gatling CI gates.
+  1. **Zero license shortcuts:** OpenSky REST API disabled by default (`DISABLED_LICENSE_REQUIRED` without written attestation); default peer traffic uses **`adsb.lol` (ODbL 1.0)**; zero AeroAPI B2B redistribution.
+  2. **Zero fake metrics:** No dummy baselines labeled as LLM baselines, no duplicated fuzz loops, strict temporal train/test split on BTS backtests, live-LLM evals reported only when actually executed.
+  3. **Zero false blame:** No fixed-count normalcy accusations (`>= 5` removed → `UNSCORED_NO_AIRPORT_BASELINE` until BTS/empirical `p10` loaded); past flights `>6h` emit `HISTORICAL_HAZARD_UNAVAILABLE` rather than live TAFs; unarchived FAA windows emit `US_FAA_PAST_UNARCHIVED` → `INCONCLUSIVE_COVERAGE`.
+  4. **End-to-end cryptographic integrity:** `flighttruth-v3` binds `brief_hash` into the Ed25519 signature (downgrade-safe), enforces DB unique `(fa_flight_id, sequence_no)`, keeps LLM HTTP calls outside `@Transactional`, and pairs daily raw archives with RFC 3161 `.tsr` tokens.
 
 ---
 
@@ -21,25 +21,25 @@
 
 | Judge | Toughest Objection | Current Defense & Falsifier |
 | :--- | :--- | :--- |
-| **Frontier Hiring Committee** | "Synthetic eval theater over an LLM wrapper?" | Zero-trust Ed25519 verification, negation/hub-aware deterministic rules, measured baseline + 240-mutation property fuzzing (`0` escapes) + gated live-LLM replay test (`LiveModelGroundingEvalTest`). **Falsifier:** Any verified bypass of numeric/airport/injection traps or live-model eval drift. |
-| **Disrupted Traveler** | "Two METARs don't defeat a Chase/Amex or airline weather denial." | Adds OpenSky peer airport departure/arrival cohorts, NOAA `TAF` Known-Hazard lead-time + en-route `SIGMET`, DOT rebooking-forfeiture gate alert, and a pre-filled Carrier Delay Verification Letter template in `.md` Dispute Packets. **Falsifier:** `<2/10` interviewed travelers had or cared to check/dispute a delay excuse. |
-| **Venture Investor / Acquirer** | "Standalone D2C travel apps face brutal CAC." | `POST /api/v1/corroborate` provides a zero-AeroAPI-redistribution B2B ClaimTech/card-benefit wedge backed by archived FAA NAS heartbeats + OpenSky cohorts + signed receipts. **Falsifier:** `0/5` ClaimTech/insurer/TMC operators care about archived weather/ATC/peer-traffic provenance. |
-| **Rival (Flighty / AirHelp / Blink)** | "Flighty tracks inbound planes; AirHelp files EU261." | Flighty targets pre-departure awareness without dispute provenance; AirHelp takes `35–50%` EU261 contingency without US DOT gate alerts or card-insurance `Known Hazard` checks. **Falsifier:** AirHelp/Flighty ships free open `Ed25519` peer-traffic dispute packets. |
-| **Who Could Be Harmed** | "Unarchived past window falsely blames an airline, or self-signed receipts get forged." | Stage 2 `NasArchiveHeartbeat` + `US_FAA_PAST_UNARCHIVED` blocks unarchived false accusations; Stage 1 `EvidenceSigner` rejects untrusted embedded keys (`valid=false`). **Falsifier:** Any verified false clear-ATC verdict on an unarchived window or untrusted key returning `valid=true`. |
-| **Pranesh in 5 Years** | "Did this deepen craft or trap you in airline scraping?" | Archival provenance, zero-trust cryptography, multi-feed statistical corroboration, and adversarial AI verification transfer directly to frontier systems & AI infra. **Falsifier:** Endless scraper maintenance without live users or eval rigor. |
+| **Frontier Hiring Committee** | "AI-generated wrapper + synthetic eval theater?" | Deleted `4×` loops + dummy baseline label, fixed OpenSky ToS blind spot, bound `brief_hash` in v3, built RFC 3161 raw archive + BTS backtest pipeline. **Falsifier:** Zero live archive days, unexecuted BTS backtest, or unexecuted live-LLM eval after 30 days. |
+| **Disrupted Traveler** | "I'm stressed at the gate — I don't care about SHA-256." | Simple Gate Decision Alert (`14 CFR 260` rebooking forfeiture) + Carrier Delay Letter Checklist; crypto runs silently in `.json`/`.md`. **Falsifier:** `<2/10` interviewed travelers wanted proof/letter help. |
+| **Venture Investor / Acquirer** | "Cirium/OAG already exist; who pays?" | License-clean, RFC-3161-notarized raw ATCSCC/TAF/NAS archives priced below Cirium for smaller ClaimTech/parametric ops. **Falsifier:** `0/5` operators report friction or interest. |
+| **Rival (Flighty / AirHelp)** | "4M+ users / €100M+ revenue + legal ops." | Does not compete on lock-screen tracking or contingency litigation; acts as open neutral evidentiary substrate (with D6 Excuse Integrity Index as stretch). **Falsifier:** FAA/AirHelp ships free RFC-3161-stamped open historical ATCSCC+METAR+ADS-B bundles. |
+| **Who Could Be Harmed** | "False airline accusations or tampered briefs." | Airport-normalized `p10` baselines (unscored until loaded), `HISTORICAL_HAZARD_UNAVAILABLE`, `US_FAA_PAST_UNARCHIVED`, `brief_hash` binding, fixed Reg (EU) `2026/2202` text. **Falsifier:** `>5%` false clear-sky rate on BTS test split without explicit caveat. |
+| **Pranesh in 5 Years** | "Am I maintaining scrapers with zero users?" | Automated GitHub Actions archive costs `$0` on public repos and <2h/mo maintenance; archival provenance, crypto, and empirical evals transfer directly to frontier infra/AI roles. **Falsifier:** >2h/wk manual ops without traction at Day 60. |
 
 ---
 
 ## 3. Behavioral Validation Kit (Questions Only You Can Ask Real People)
 
-### Track 1 — Disrupted Travelers (Target: 8–10 people delayed >=2h or canceled in last 6 months)
-1. *"Walk me through the exact 24 hours after your last >=2-hour flight delay or cancellation—did you accept rebooking or a voucher at the gate, and what did the airline tell you caused it?"*
-2. *"Did you save any proof at the airport (board photo, email, SMS, weather)? Where is it now, and what happened when you tried using it?"*
-3. *"Have you ever filed for an EU261 payout, US DOT cash refund, or credit-card trip-delay insurance (Chase/Amex)? Where did it stall or get denied for lack of an airline delay-reason statement or 'Known Hazard' exclusion?"*
+### Track 1 — Disrupted Travelers (Target: 8–10 people delayed >=3h or canceled in last 6 months)
+1. *"Walk me through the last flight where you waited >=3 hours or got cancelled — what message did the airline show, and what did you tap/accept in the first hour?"*
+2. *"Did you try for a DOT refund, EU261 payout, or credit-card trip-delay claim? Show me (redacted) where it stalled or got denied."*
+3. *"What evidence did you actually save that day, and what did you wish you had kept?"*
 
-**Stop / Pivot Trigger:** If `>=7/10` took zero action even on delays >3h and never needed cause corroboration or card-insurance proof, drop standalone consumer UX and double down on B2B ClaimTech/InsurTech API (`Track 2`).
+### Track 2 — ClaimTech / Parametric Insurers / Card-Benefit Ops (Target: 5 operators/engineers)
+1. *"Show me your last 'extraordinary circumstances' or 'known hazard' dispute — which exact feed settled it, and what did you pay/wait for it?"*
+2. *"How do you prove today that a weather/ATC advisory existed — or did NOT exist — at hour X six months ago?"*
+3. *"If you stopped using Cirium/OAG for 10% of cases, what would make an independent archived feed admissible in your workflow?"*
 
-### Track 2 — B2B ClaimTech / Parametric Insurers / Card-Benefit Ops (Target: 5 operators/engineers)
-1. *"Show me the last disputed airline delay claim your team reviewed—which weather, peer-traffic, and ATC sources did you pull to challenge 'extraordinary circumstances'?"*
-2. *"When an airline denies a batch citing ATC ground delays weeks after the flight, how do you reconstruct FAA NAS status and peer airport operations after live feeds clear?"*
-3. *"What broke the last time an automated LLM/triage system fabricated an airport, weather metric, or legal guarantee?"*
+**Stop / Pivot Trigger:** If `>=7/10` travelers took zero claim/refund action *and* `0/5` operators care about notarized open archives, drop all product/UI expansion and keep this strictly as a lean open-source systems + BTS benchmark portfolio repository.

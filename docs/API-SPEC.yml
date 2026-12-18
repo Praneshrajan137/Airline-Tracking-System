@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
-  title: FlightTruth — Time-Aligned Aviation Provenance & Excuse Auditing API
-  version: 3.0.0
+  title: Open Airspace Evidence Commons / FlightTruth API
+  version: 4.0.0
   description: >
     Stateless edge HTTP contract served by flightdata-service (:8080), which handles edge
     security, Redis Lua token-bucket rate limiting, live/fixture flight lookup, time-windowed
-    NOAA METAR/TAF/SIGMET, commercial-filtered FAA NAS telemetry + 0-program heartbeat archives,
-    OpenSky peer-traffic cohorts, zero-paid-key direct & B2B ClaimTech corroboration,
-    and proxying to llm-summary-service (:8082).
+    NOAA METAR/TAF/SIGMET (refusing live TAF/SIGMET on >6h past flights), commercial-filtered
+    FAA NAS telemetry + 0-program heartbeat archives, license-clean adsb.lol (ODbL 1.0) peer
+    cohorts (OpenSky disabled by default unless license-attested), zero-paid-key direct &
+    single-flight B2B corroboration, and proxying to llm-summary-service (:8082).
 servers:
   - url: http://localhost:8080
     description: Local edge entrypoint (or via nginx /api proxy on http://localhost)
@@ -90,23 +91,23 @@ paths:
           description: Downstream provenance service or Redis rate limiter unavailable
   /api/v1/corroborate:
     post:
-      summary: B2B ClaimTech / card-benefit adjudication endpoint returning structured corroboration, peer traffic, Known-Hazard TAF/SIGMET signals, and a signed EvidenceReceipt ($0 FlightAware redistribution)
+      summary: Single-flight B2B ClaimTech / card-benefit adjudication endpoint returning structured corroboration, ODbL-1.0/unscored peer traffic, Known-Hazard TAF/SIGMET signals, and a flighttruth-v3 signed EvidenceReceipt ($0 FlightAware redistribution; not batch)
       parameters:
         - in: header
           name: X-FlightTruth-B2B-Key
           required: false
           schema:
             type: string
-          description: Required in constant-time check when B2B_API_KEY is configured
+          description: Server-to-server key checked in constant time; in APP_PROFILE=prod blank B2B_API_KEY fails closed (503)
       responses:
         '200':
-          description: CorroborationResponse JSON wrapping structured signals and signed EvidenceReceipt
+          description: CorroborationResponse JSON wrapping structured signals and flighttruth-v3 signed EvidenceReceipt
         '401':
           description: Missing or invalid X-FlightTruth-B2B-Key when configured
         '429':
           description: Edge client summary/audit bucket exhausted
         '503':
-          description: Downstream provenance service or Redis rate limiter unavailable
+          description: B2B endpoint disabled (blank B2B_API_KEY in prod), downstream provenance service unavailable, or Redis rate limiter unavailable
   /api/v1/provenance/public-key:
     get:
       summary: Retrieve active Ed25519 public key PEM and key ID for independent receipt verification
@@ -237,7 +238,7 @@ paths:
           description: Healthy
   /actuator/prometheus:
     get:
-      summary: Prometheus scrape endpoint (includes llm_grounding_rejections_total on summary service)
+      summary: Internal-only Prometheus scrape endpoint (blocks external requests with X-Forwarded-For or non-private remote addresses)
       responses:
         '200':
           description: OpenMetrics / Prometheus text exposition

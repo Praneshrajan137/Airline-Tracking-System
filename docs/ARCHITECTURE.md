@@ -1,47 +1,46 @@
-# System Architecture — FlightTruth v3
+# System Architecture — Open Airspace Evidence Commons / FlightTruth (v4)
 
 ## Overview
 
-FlightTruth v3 uses a **two-service event-driven architecture** backed by `services/shared-contracts` (including an 8,818-airport public-domain `AirportCatalog`):
+D2 architecture pairs a **zero-dependency raw ephemeral archiver + RFC 3161 notarizer** and a **US DOT/BTS ground-truth calibration pipeline** (both executed on GitHub Actions) with the **two-service Java 25 / React verification stack**:
 
 ```text
-Browser / React (Nginx :80 -> /api proxy)  &  B2B ClaimTech (/api/v1/corroborate)
+GitHub Actions (free public-repo runners; $0 API keys)
+  ├── airspace-archive.yml (hourly cron -> daily GitHub Release archive-YYYY-MM-DD)
+  │     └── scripts/archive_airspace.py -> raw FAA NAS XML + ATCSCC HTML + NOAA METAR/TAF/SIGMET
+  │         + SHA-256 Merkle root + FreeTSA RFC 3161 manifest.tsr (verify offline via verify_archive_bundle.py)
+  └── bts-backtest.yml (workflow_dispatch -> strict temporal train/test calibration)
+        └── evals/bts_backtest/calibrate_bts.py (DST-aware BTS + IEM ASOS) -> airport-baselines.json + report
+
+Browser / React (Nginx :80 -> /api proxy)  &  Single-flight B2B (/api/v1/corroborate)
   ├── Flight Lookup + Airline Excuse Audit (afterSeq race-safe SSE/poll)
   ├── Direct Route Audit ($0 Open Telemetry, airport-timezone & Cancelled aware)
-  └── Verify Signed Receipt (zero-trust Ed25519 + Card-Insurance Dispute Packet .md)
+  └── Verify Signed Receipt (flighttruth-v3 Ed25519 + brief_hash verification)
           │
           ▼
 ┌────────────────────────────────────────────────────────────────────┐
-│ flightdata-service (:8080) — Edge, Multi-Feed Fusion & Archive     │
+│ flightdata-service (:8080) — Edge, Telemetry & License-Clean Fusion│
 │                                                                    │
-│ • EdgeSecurityConfig + Redis Lua EdgeRateLimitFilter (503)         │
-│ • FlightAwareClient (AeroAPI / DemoFlightFixtures)                 │
-│ • AviationWeatherClient (NOAA METAR hours=, TAF, corridor SIGMET)  │
-│ • FaaNasStatusClient (FAA XML, 5m cache, GA-NOTAM filter)          │
-│ • OpenSkyTrafficClient (peer departures/arrivals ADS-B cohort)     │
-│ • TelemetryArchiveService (5m NAS snapshots + 0-program heartbeats)│
-│ • ProvenanceEdgeController (/audit/direct, /corroborate, /verify)  │
-│ • Kafka Producer ──► topic: flight-data-events                     │
+│ • EdgeSecurityConfig (internal-only /actuator/prometheus)          │
+│ • Redis Lua EdgeRateLimitFilter (503 fail-closed)                  │
+│ • FlightAwareClient (optional prod) + AviationWeatherClient (>6h   │
+│   live TAF/SIGMET refusal) + FaaNasStatusClient (XXE-safe, 5m)     │
+│ • PeerTrafficProvider: AdsbLolTrafficClient (default, ODbL-1.0)    │
+│   or OpenSkyTrafficClient (disabled unless license-attested=true)  │
+│ • TelemetryArchiveService (NAS + 0-program heartbeats)             │
+│ • ProvenanceEdgeController (B2B fails closed 503 if blank in prod) │
 └──────────────────────────┬─────────────────────────────────────────┘
                            │ DisruptionTelemetryEvent
-                           ▼ (Kafka + .DLT on permanent 4xx)
+                           ▼ (Kafka + .DLT)
 ┌────────────────────────────────────────────────────────────────────┐
-│ llm-summary-service (:8082) — Provenance, Rules & Verifier         │
+│ llm-summary-service (:8082) — Provenance, Rules & v3 Verifier      │
 │                                                                    │
-│ • DisruptionRuleEngine v3 (8,818 airports, unarchived-window guard,│
-│   negation & hub parsing, DOT vs care, Known-Hazard TAF check)     │
-│ • OpenAIClient (Strict json_schema, 650-token floor, temperature)  │
-│ • ClaimGrounderVerifier v3 (hyphen/hr/fraction/mph/USD/hub closure)│
-│ • CanonicalJsonHasher (SHA-256) + EvidenceSigner (zero-trust Ed25519│
-│ • PostgreSQL (flight_summaries, append-only evidence_snapshots,    │
-│               nas_archive_snapshots, nas_archive_heartbeats)       │
-│ • EvidenceStreamRegistry (SSE event: "evidence", afterSeq-aware)   │
+│ • DisruptionRuleEngine v3.1 (8,818 airports, EU 2026/2202 fixed,   │
+│   negated-rotation guard, HISTORICAL_HAZARD_UNAVAILABLE)           │
+│ • OpenAIClient (strict json_schema; called OUTSIDE @Transactional) │
+│ • ClaimGrounderVerifier v3 (112 unique mutations + 50 corpus)      │
+│ • EvidenceSigner v3 (Ed25519 binding evidence_hash + brief_hash,   │
+│   downgrade protection, verifyChain)                               │
+│ • PostgreSQL (unique (fa_flight_id, sequence_no) on snapshots)     │
 └────────────────────────────────────────────────────────────────────┘
 ```
-
-## Module Structure
-
-- `services/shared-contracts`: `AirportCatalog` (8,818 airports from OurAirports), `FlightData`, `WeatherObservation`, `NasDelayProgram`, `PeerTrafficCohort`, `EnrouteWeatherHazard`, `TelemetryCoverageFlags`, `DisruptionTelemetryEvent`, `RuleEvaluation`, `ClaimItem`, `GroundedBrief`, `EvidenceReceipt`, `DirectAuditRequest`, `CorroborationRequest`, `CorroborationResponse`, `ProvenanceVerificationResult`.
-- `services/flightdata-service`: Edge HTTP entrypoint (`:8080`), Redis Lua rate limiting, FlightAware client + stale fallback, time-windowed NOAA `METAR`/`TAF`/`SIGMET`, commercial-filtered FAA NAS XML, OpenSky ADS-B peer cohort client, scheduled NAS + heartbeat collector, Kafka producer, and direct-audit/B2B-corroboration/verification edge controllers.
-- `services/llm-summary-service`: Transactional Kafka consumer (`read_committed`, `.DLT` routing), `DisruptionRuleEngine` v3, strict JSON Schema `OpenAIClient` excuse auditor, `ClaimGrounderVerifier` v3, zero-trust `Ed25519` ledger (`EvidenceSigner`), `NasArchiveService` + `NasArchiveHeartbeat`, and SSE registry.
-- `frontend`: React 18 + Vite + TypeScript UI with Flight Lookup, `afterSeq`-safe Excuse Audit, Direct Excuse Audit (`$0` open telemetry with boarding-pass timezone & Cancelled support), Gate Decision Alerts, `.json` + Card-Insurance `.md` Dispute Packet exports, and zero-trust Receipt Verifier.

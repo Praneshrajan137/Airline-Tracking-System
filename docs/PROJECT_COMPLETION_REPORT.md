@@ -1,51 +1,40 @@
-# FlightTruth Verification & Completion Report (v3)
+# FlightTruth / Open Airspace Evidence Commons — Verification Report (v4)
 
-This report records only checks directly executed and observed in this session: local hardware-compliant targeted checks plus full GitHub Actions CI/CD verification.
+This report separates **checks executed locally in this session** (hardware-compliant targeted checks) from **prior remote GitHub Actions CI runs** and **unproven/pending work**.
 
-## 1. Local Targeted Verification (Hardware-Compliant)
+## 1. Local Targeted Verification Executed (v4 — `2026-12-18`)
 
-Per workstation policy (14 GB RAM / RTX 3050 GPU), heavy Docker builds, full JaCoCo instrumentation, Gatling load sweeps, and multi-container Testcontainers suites run in GitHub Actions (`.github/workflows/ci-cd.yml`). Local Maven runs used OpenJDK 26 (`--release 25`) with `-Djacoco.skip=true`.
+Per workstation policy (14 GB RAM / RTX 3050 GPU), heavy Docker builds, full JaCoCo instrumentation, Playwright browser runs, Gatling load sweeps, and real BTS backtests run in GitHub Actions. Local Maven ran with OpenJDK 26 (`--release 25`, `-Djacoco.skip=true`).
 
-1. **Java Targeted Unit & Component Tests (`130 passed, 0 failed, 0 errors, 0 skipped`):**
-   - Command: `mvn -B -ntp "-Dmaven.repo.local=.maven-local-repository" "-Djacoco.skip=true" -pl services/shared-contracts,services/flightdata-service,services/llm-summary-service test "-Dtest=!*IntegrationTest*,!LiveModelGroundingEvalTest"`
-   - `shared-contracts`: `2/2` (`AirportCatalogTest` 1, `SharedContractsRoundTripTest` 1)
-   - `flightdata-service`: `56/56` (`AviationWeatherClientTest` 6, `DemoFlightFixturesTest` 1, `FaaNasStatusClientTest` 4, `FlightAwareClientTest` 5, `OpenSkyTrafficClientTest` 2, `EdgeSecurityAndRateLimitTest` 4, `RateLimitConfigTest` 6, `FlightControllerTest` 5, `ProvenanceEdgeControllerTest` 2, `SummaryEdgeProxyControllerTest` 5, `AirportCodeDeserializerTest` 6, `FlightDataServiceTest` 10)
-   - `llm-summary-service`: `72/72` (`OpenAIClientTest` 10, `KafkaConsumerConfigTest` 11, `OpenAIRateLimitConfigTest` 5, `ProvenanceControllerTest` 1, `SummaryControllerTest` 12, `FlightSummaryRepositoryTest` 8, `AdversarialGroundingEvalTest` 2, `CanonicalJsonHasherTest` 1, `DisruptionEvalBenchmarkTest` 2, `DisruptionRuleEngineTest` 6, `EvidenceSignerTest` 2, `NasArchiveServiceTest` 1, `SummaryServiceTest` 11)
-   - Excluded locally: `*IntegrationTest*` (`EndToEndIntegrationTest` requires Docker/Testcontainers; `E2EFlightTrackingIntegrationTest` requires full Compose stack) and `LiveModelGroundingEvalTest` (requires live `OPENAI_API_KEY`).
-
-2. **Adversarial Grounding & Benchmark Scorecard (`services/llm-summary-service/target/eval-scorecard.json`):**
-   - `total_scenarios`: `50` (`valid_scenarios`: `10`, `valid_accepted`: `10`, `false_rejection_rate`: `0.0`)
-   - `adversarial_traps`: `40`, `traps_caught`: `40`
-   - `unverified_baseline_escape_rate`: `1.0` -> `post_verifier_escape_rate`: `0.0`
-   - Plus `240` deterministic property-fuzz permutations and corroborated hub allowlist verification in `DisruptionEvalBenchmarkTest`.
-
-3. **Integration & Performance Compile Check:**
-   - `mvn -B -ntp "-Dmaven.repo.local=.maven-local-repository" "-Djacoco.skip=true" -pl integration-tests,performance-tests test-compile` exited `0` (prior to test-only & timestamp fixes covered in CI below).
-
-4. **Frontend Unit, Typecheck, Build, & Mocked Playwright E2E:**
+1. **`shared-contracts` compile & install:** `mvn -B -ntp -Dmaven.repo.local=.maven-local-repository -Djacoco.skip=true -pl services/shared-contracts test-compile install -DskipTests` — **BUILD SUCCESS** (18 main, 2 test sources compiled).
+2. **`llm-summary-service` targeted tests (`22 passed, 0 failed, 0 errors, 0 skipped`):**
+   - `DisruptionEvalBenchmarkTest` (`2/2` — `50` corpus cases + `112` strictly unique combinatorial mutations; `dummy_nonblank_check_escape_rate: 1.0`, `post_verifier_escape_rate: 0.0`, `false_rejection_rate: 0.0`; explicitly NOT a live LLM baseline)
+   - `DisruptionRuleEngineTest` (`6/6` — EU `2026/2202` fixed text, negated rotation, positive rotation, `HISTORICAL_HAZARD_UNAVAILABLE`)
+   - `EvidenceSignerTest` (`3/3` — `flighttruth-v3` `brief_hash` binding, brief-tamper rejection, v2-downgrade rejection, broken-chain detection)
+   - `SummaryServiceTest` (`11/11` — non-transactional LLM orchestration, v3 envelope + `TIMESTAMP(6)` readback)
+3. **`flightdata-service` targeted tests (`28 passed, 0 failed, 0 errors, 0 skipped`):**
+   - `AdsbLolTrafficClientTest` (`2/2` — `ODbL-1.0` attribution, `UNSCORED_NO_AIRPORT_BASELINE` without `p10`, scored with `p10`, `OUT_OF_RANGE` >30m past, `429` soft fail)
+   - `OpenSkyTrafficClientTest` (`3/3` — blocks live calls without `licenseAttested=true`, returning `DISABLED_LICENSE_REQUIRED`)
+   - `AviationWeatherClientTest` (`7/7` — refuses live TAF/SIGMET on `>6h` past flights)
+   - `EdgeSecurityAndRateLimitTest` (`4/4` — rejects `/actuator/prometheus` with `X-Forwarded-For`)
+   - `ProvenanceEdgeControllerTest` (`2/2` — constant-time B2B key + fail-closed `503` when `requireB2bApiKey=true` and key blank)
+   - `FlightDataServiceTest` (`10/10` — skips negated rotation hub extraction)
+4. **Python zero-dependency unit suites (`2/2 passed`):**
+   - `scripts/tests/test_archive_airspace.py` (`1/1`, `0.325s` — raw gzip, Merkle root, partial 503 logging, tamper rejection)
+   - `evals/bts_backtest/tests/test_calibrate_bts.py` (`1/1`, `0.179s` — DST local→UTC conversion, strict temporal split, `p10` math, unmapped-tz accounting on synthetic micro CSV)
+5. **Frontend targeted checks:**
    - `npm test` (Vitest v4.1.12): `2 test files, 7 passed`
-   - `npm run build` (`tsc -b && vite build`): exited `0`, `45 modules transformed` (`dist/assets/index-CVVtVnMu.js 187.27 kB`)
-   - `npm run e2e` (`playwright test` against mocked API routes): `3 passed` (`e2e/flight-search.spec.ts`)
+   - `npm run build` (`tsc -b && vite build`): exited `0`, `dist/assets/index-CofJfKND.js 187.78 kB`
+6. **Manifest syntax:** `docker compose config --quiet` exited `0`.
 
-5. **Docker Compose Manifest Validation:**
-   - `docker compose config --quiet` passed on `docker-compose.yml`, `integration-tests/docker-compose.e2e.yml`, and `docker-compose.e2e.yml + docker-compose.perf.yml` (also exercised end-to-end in GitHub Actions).
+## 2. Prior Remote GitHub Actions CI (Commit `7da560f` — PRE-v4)
 
-## 2. Remote GitHub Actions CI/CD Verification (Commit `7da560f`)
+Full reactor, JaCoCo >=80%, Testcontainers, Playwright, Gatling, Docker builds, and CodeQL were green on `7da560f` (`50321161916`, `50321162024`, `50321162085`, `50321162122`). **Those checks have NOT yet re-run on the v4 changes** — re-run via push to GitHub Actions.
 
-All four workflows completed with `conclusion: success` on commit `7da560f2a99be9c81f664a1c165b0ef404f94ced`:
+## 3. Unfinished, Unproven, or Pending
 
-- **Airline Tracker Frontier CI (`50321161916`):** https://github.com/Praneshrajan137/Airline-Tracking-System/actions/runs/50321161916
-  - `Java 25 reactor and service tests`: **success** (`1m32s`, full Temurin 25 reactor + JaCoCo >=80% gate + Testcontainers `EndToEndIntegrationTest`)
-  - `Playwright browser journey`: **success** (`31s`)
-  - `Gatling cache and burst gates`: **success** (`2m17s`)
-  - `Full-stack Compose and recovery tests`: **success** (`2m56s`, all 7 E2E tests against live PostgreSQL 15, Redis 7, Kafka, WireMock)
-  - `Build and publish tested service images (llm-summary-service)`: **success** (`2m23s`)
-  - `Build and publish tested service images (flightdata-service)`: **success** (`2m52s`)
-- **Simple Java and frontend CI (`50321162024`):** https://github.com/Praneshrajan137/Airline-Tracking-System/actions/runs/50321162024 (**success**)
-- **Compose Image CI (`50321162085`):** https://github.com/Praneshrajan137/Airline-Tracking-System/actions/runs/50321162085 (**success**)
-- **CodeQL (`50321162122`):** https://github.com/Praneshrajan137/Airline-Tracking-System/actions/runs/50321162122 (**success**)
-
-## 3. Known Remaining Gaps
-
-- `LiveModelGroundingEvalTest` against live `OPENAI_API_KEY` and live `APP_PROFILE=prod` calls against real FlightAware AeroAPI / OpenSky OAuth2 / NOAA runtime endpoints remain unexecuted locally (no external API secrets configured).
-- B2B ClaimTech/InsurTech willingness-to-pay (`POST /api/v1/corroborate`) and traveler appeal recovery rates remain unvalidated hypotheses requiring customer interviews.
+- `airspace-archive.yml` live hourly cron: **`0` days archived yet** (awaits push to GitHub + first FreeTSA RFC 3161 `.tsr` verification with `openssl ts -verify`).
+- `bts-backtest.yml` real US DOT/BTS calibration: **no real BTS/IEM precision, recall, or false-accusation metrics exist yet** (only micro synthetic math test passed).
+- `LiveModelGroundingEvalTest`: **unexecuted** (`OPENAI_API_KEY` not supplied).
+- Human behavioral validation: **`0/10` traveler interviews, `0/5` ClaimTech/card-ops interviews**.
+- Brand rename decision (`flighttruth.com` already taken) & remaining un-edited legacy tests (`EndToEndIntegrationTest` / full `flightdata-service` / `llm-summary-service` suites await GitHub Actions CI run).

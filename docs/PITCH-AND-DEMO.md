@@ -15,10 +15,14 @@
 - FlightTruth v2 continuously archives ephemeral FAA NAS advisories and time-aligned NOAA METAR windows, filters noisy GA/VTOL NOTAMs, audits airline delay notices via strict `json_schema` + hard deterministic invariants (`0%` escape / `0%` false rejections across a 50-scenario corpus), and exports `Ed25519`-signed proof packets usable at the gate or in ClaimTech/credit-card reviews.
 
 
-### Scenario E — B2B Batch Claim Corroboration & Open Telemetry Audit (`v3`)
-1. Send a stateless B2B corroboration batch (e.g., to `POST /api/v1/corroborate` with optional `X-FlightTruth-B2B-Key`):
-   - Include a past delayed flight (e.g., `UAL419`, `ORD -> LAX`, `195` min delay, `"ATC ground delay program"`), an older unarchived US flight (`>20m` past without FAA archive heartbeat), or a negation/mixed excuse (`"Not weather — upstream inbound aircraft crew timeout after storm at ORD"`).
-2. Inspect the signed response:
-   - Recent covered or demo flights return FAA NAS + NOAA `METAR`/`TAF`/`SIGMET` + OpenSky `PeerTrafficCohort` ratios + `CorroborationResult` + canonical SHA-256 + Ed25519 signature + downloadable Markdown Card-Insurance / Carrier Verification Letter packet (`EvidencePanel.tsx` / API JSON).
-   - Unarchived past US flights without FAA heartbeat coverage emit `US_FAA_PAST_UNARCHIVED` and `INCONCLUSIVE_COVERAGE` instead of false `LOCAL_WX_CLEAR_NO_NAS`.
-   - Note explicitly during any demo: live `OPENAI_API_KEY` grounding and real ClaimTech buyer contracts remain outside the offline demo perimeter.
+### Scenario E — Single-Flight B2B Claim Corroboration & Raw Archive Verification (`v4`)
+1. Send a single-flight corroboration request to `POST /api/v1/corroborate` (requires `X-FlightTruth-B2B-Key` when `B2B_API_KEY` is set; fails closed `503` in `prod` if `B2B_API_KEY` is blank):
+   - Note: this endpoint is **single-flight**, not batch.
+   - Include a past delayed flight (e.g., `UAL419`, `ORD -> LAX`, `195` min delay, `"ATC ground delay program"`), an older unarchived US flight (`>20m` past without FAA archive heartbeat), or a negation/mixed excuse (`"Not weather — upstream inbound aircraft delayed in DEN"`).
+2. Inspect the `flighttruth-v3` signed response:
+   - Unarchived past US flights emit `US_FAA_PAST_UNARCHIVED` and `INCONCLUSIVE_COVERAGE`; flights `>6h` past emit `HISTORICAL_HAZARD_UNAVAILABLE` rather than querying live TAFs; unscored ADS-B traffic emits `UNSCORED_NO_AIRPORT_BASELINE` rather than false normalcy.
+   - Tampering with `brief.plain_summary` or `brief.claims` invalidates `brief_hash_matches` on `/api/v1/provenance/verify`.
+3. Offline archive verification:
+   - `python scripts/archive_airspace.py --out-dir archive-out --tsa-url https://freetsa.org/tsr`
+   - `python scripts/verify_archive_bundle.py archive-out/YYYY-MM-DD`
+4. Always disclose during any demo: live `OPENAI_API_KEY` grounding, continuous multi-week archive collection, real BTS calibration metrics, and ClaimTech buyer contracts remain pending outside the offline demo.
