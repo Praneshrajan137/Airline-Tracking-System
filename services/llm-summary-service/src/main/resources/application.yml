@@ -56,10 +56,10 @@ openai:
   temperature: ${OPENAI_TEMPERATURE:0.2}
   timeout-seconds: 10
   rate-limit:
-    calls-per-minute: 3
-    calls-per-hour: 10
-    calls-per-day: 100
-    enabled: true
+    calls-per-minute: ${OPENAI_RATE_LIMIT_CALLS_PER_MINUTE:3}
+    calls-per-hour: ${OPENAI_RATE_LIMIT_CALLS_PER_HOUR:10}
+    calls-per-day: ${OPENAI_RATE_LIMIT_CALLS_PER_DAY:100}
+    enabled: ${OPENAI_RATE_LIMIT_ENABLED:true}
 
 # Kafka Topics
 kafka:
