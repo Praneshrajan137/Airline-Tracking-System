@@ -47,4 +47,13 @@ public class GroundedBrief implements Serializable {
 
     @JsonProperty("generated_at")
     private Instant generatedAt;
+
+    @JsonProperty("airline_claimed_cause")
+    private String airlineClaimedCause;
+
+    @JsonProperty("contradiction_verdict")
+    private String contradictionVerdict;
+
+    @JsonProperty("traveler_decision_guidance")
+    private String travelerDecisionGuidance;
 }

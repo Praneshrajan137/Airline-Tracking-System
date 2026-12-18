@@ -1,5 +1,6 @@
 package com.airlinetracker.flightdata.client;
 
+import com.airlinetracker.contracts.AirportCatalog;
 import com.airlinetracker.contracts.NasDelayProgram;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,31 +15,48 @@ import org.xml.sax.InputSource;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Fetches live US FAA National Airspace System status XML (Ground Stops, Ground Delay Programs,
- * Airport Closures, and Arrival/Departure delays) with XXE disabled and explicit US-only coverage bounds.
+ * Airport Closures, and Arrival/Departure delays) with XXE disabled, 5-minute caching,
+ * non-contiguous FAA LID resolution via AirportCatalog, and standing GA/military NOTAM classification.
  */
 @Slf4j
 @Component
 public class FaaNasStatusClient {
     private static final String SOURCE_NAME = "FAA NAS Status";
     private static final Duration TIMEOUT = Duration.ofSeconds(4);
+    private static final Duration CACHE_TTL = Duration.ofMinutes(5);
     private static final Pattern HOURS_PATTERN = Pattern.compile("(\\d+)\\s+hour");
     private static final Pattern MINUTES_PATTERN = Pattern.compile("(\\d+)\\s+minute");
 
+    private static final List<String> NON_COMMERCIAL_NOTAM_MARKERS = List.of(
+            "NON SKED", "NON-SKED", "TRANSIENT GA", "GA ACFT", "VTOL", "V-22", "F-35",
+            "MILITARY", "GLIDER", "ULTRALIGHT", "SEAPLANE", "DIVERSION AIR CARRIER",
+            "EXC PPR", "24HR PPR", "24 HR PPR");
+
     public record NasQueryResult(List<NasDelayProgram> matchingPrograms, String coverageStatus) {}
+
+    public record RawNasSnapshot(List<NasDelayProgram> allPrograms, String rawXmlSha256, Instant fetchedAt) {}
+
+    private record CachedNasSnapshot(RawNasSnapshot snapshot, Instant expiresAt) {}
 
     private final WebClient webClient;
     private final boolean demoMode;
+    private final AtomicReference<CachedNasSnapshot> cachedSnapshot = new AtomicReference<>();
 
     @Autowired
     public FaaNasStatusClient(
@@ -52,15 +70,39 @@ public class FaaNasStatusClient {
         this.demoMode = demoMode;
     }
 
-    public NasQueryResult checkAirports(String ident, String originIcao, String destIcao) {
-        boolean originUs = isUsFaaCoveredAirport(originIcao);
-        boolean destUs = isUsFaaCoveredAirport(destIcao);
+    public NasQueryResult checkAirports(String ident, String originCode, String destCode) {
+        boolean originUs = isUsFaaCoveredAirport(originCode);
+        boolean destUs = isUsFaaCoveredAirport(destCode);
         if (!originUs && !destUs) {
             return new NasQueryResult(List.of(), "NON_US_NO_FAA_FEED");
         }
 
         if (demoMode) {
-            return DemoTelemetryFixtures.nasFor(ident, originIcao, destIcao, originUs && destUs);
+            return DemoTelemetryFixtures.nasFor(ident, originCode, destCode, originUs && destUs);
+        }
+
+        Optional<RawNasSnapshot> snapshotOpt = fetchSnapshot();
+        if (snapshotOpt.isEmpty()) {
+            return new NasQueryResult(List.of(), "FAA_FEED_UNAVAILABLE");
+        }
+
+        Set<String> targetCodes = Set.of(toFaaLid(originCode), toFaaLid(destCode));
+        List<NasDelayProgram> matching = snapshotOpt.get().allPrograms().stream()
+                .filter(program -> program.getAirportCode() != null
+                        && targetCodes.contains(program.getAirportCode().toUpperCase(Locale.ROOT)))
+                .toList();
+        String coverage = (originUs && destUs) ? "US_FAA_COVERED" : "NON_US_NO_FAA_FEED";
+        return new NasQueryResult(matching, coverage);
+    }
+
+    public Optional<RawNasSnapshot> fetchSnapshot() {
+        if (demoMode) {
+            return Optional.empty();
+        }
+        Instant now = Instant.now();
+        CachedNasSnapshot cached = cachedSnapshot.get();
+        if (cached != null && now.isBefore(cached.expiresAt())) {
+            return Optional.of(cached.snapshot());
         }
 
         try {
@@ -70,16 +112,13 @@ public class FaaNasStatusClient {
                     .bodyToMono(String.class)
                     .timeout(TIMEOUT)
                     .block();
-            List<NasDelayProgram> all = parseXml(xml, Instant.now());
-            Set<String> targetCodes = Set.of(toFaaLid(originIcao), toFaaLid(destIcao));
-            List<NasDelayProgram> matching = all.stream()
-                    .filter(program -> targetCodes.contains(program.getAirportCode()))
-                    .toList();
-            String coverage = (originUs && destUs) ? "US_FAA_COVERED" : "NON_US_NO_FAA_FEED";
-            return new NasQueryResult(matching, coverage);
+            List<NasDelayProgram> all = parseXml(xml, now);
+            RawNasSnapshot snapshot = new RawNasSnapshot(all, sha256Hex(xml == null ? "" : xml), now);
+            cachedSnapshot.set(new CachedNasSnapshot(snapshot, now.plus(CACHE_TTL)));
+            return Optional.of(snapshot);
         } catch (Exception exception) {
             log.warn("FAA NAS status fetch failed ({})", exception.getClass().getSimpleName());
-            return new NasQueryResult(List.of(), "FAA_FEED_UNAVAILABLE");
+            return Optional.empty();
         }
     }
 
@@ -117,6 +156,8 @@ public class FaaNasStatusClient {
                     .maxDelayMinutes(parseDurationMinutes(text(el, "Max")))
                     .source(SOURCE_NAME)
                     .checkedAt(checkedAt)
+                    .commercialImpact(true)
+                    .classification("COMMERCIAL_GROUND_DELAY")
                     .build());
         }
     }
@@ -125,20 +166,30 @@ public class FaaNasStatusClient {
         NodeList lists = doc.getElementsByTagName("Ground_Stop_List");
         for (int l = 0; l < lists.getLength(); l++) {
             Element listEl = (Element) lists.item(l);
-            NodeList programs = listEl.getElementsByTagName("Program");
-            for (int i = 0; i < programs.getLength(); i++) {
-                Element el = (Element) programs.item(i);
-                String arpt = text(el, "ARPT");
-                if (arpt == null) continue;
-                out.add(NasDelayProgram.builder()
-                        .airportCode(arpt)
-                        .programType("GROUND_STOP")
-                        .reason(text(el, "Reason"))
-                        .effectiveWindow(text(el, "End_Time"))
-                        .source(SOURCE_NAME)
-                        .checkedAt(checkedAt)
-                        .build());
-            }
+            extractGroundStopElements(listEl, "Program", out, checkedAt);
+            extractGroundStopElements(listEl, "Ground_Stop", out, checkedAt);
+        }
+    }
+
+    private static void extractGroundStopElements(
+            Element listEl, String tagName, List<NasDelayProgram> out, Instant checkedAt) {
+        NodeList programs = listEl.getElementsByTagName(tagName);
+        for (int i = 0; i < programs.getLength(); i++) {
+            Element el = (Element) programs.item(i);
+            String arpt = text(el, "ARPT");
+            if (arpt == null) continue;
+            String end = text(el, "End_Time");
+            if (end == null) end = text(el, "End");
+            out.add(NasDelayProgram.builder()
+                    .airportCode(arpt)
+                    .programType("GROUND_STOP")
+                    .reason(text(el, "Reason"))
+                    .effectiveWindow(end)
+                    .source(SOURCE_NAME)
+                    .checkedAt(checkedAt)
+                    .commercialImpact(true)
+                    .classification("COMMERCIAL_GROUND_STOP")
+                    .build());
         }
     }
 
@@ -151,18 +202,33 @@ public class FaaNasStatusClient {
                 Element el = (Element) airports.item(i);
                 String arpt = text(el, "ARPT");
                 if (arpt == null) continue;
+                String reason = text(el, "Reason");
                 String start = text(el, "Start");
                 String reopen = text(el, "Reopen");
+                boolean commercial = isCommercialClosure(reason);
                 out.add(NasDelayProgram.builder()
                         .airportCode(arpt)
                         .programType("AIRPORT_CLOSURE")
-                        .reason(text(el, "Reason"))
+                        .reason(reason)
                         .effectiveWindow(start != null && reopen != null ? start + " to " + reopen : reopen)
                         .source(SOURCE_NAME)
                         .checkedAt(checkedAt)
+                        .commercialImpact(commercial)
+                        .classification(commercial ? "COMMERCIAL_CLOSURE" : "NON_COMMERCIAL_NOTAM")
                         .build());
             }
         }
+    }
+
+    static boolean isCommercialClosure(String reason) {
+        if (reason == null || reason.isBlank()) return true;
+        String upper = reason.toUpperCase(Locale.ROOT);
+        for (String marker : NON_COMMERCIAL_NOTAM_MARKERS) {
+            if (upper.contains(marker)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void addArrivalDepartureDelays(Document doc, List<NasDelayProgram> out, Instant checkedAt) {
@@ -181,6 +247,8 @@ public class FaaNasStatusClient {
                         .maxDelayMinutes(parseDurationMinutes(text(el, "Max")))
                         .source(SOURCE_NAME)
                         .checkedAt(checkedAt)
+                        .commercialImpact(true)
+                        .classification("COMMERCIAL_ARR_DEP_DELAY")
                         .build());
             }
         }
@@ -205,23 +273,11 @@ public class FaaNasStatusClient {
     }
 
     public static boolean isUsFaaCoveredAirport(String code) {
-        if (code == null || code.isBlank()) return false;
-        String upper = code.trim().toUpperCase(Locale.ROOT);
-        if (upper.length() == 4) {
-            return upper.startsWith("K") || upper.startsWith("PH") || upper.startsWith("PA")
-                    || upper.startsWith("TJ") || upper.startsWith("PG");
-        }
-        return false;
+        return AirportCatalog.isUsFaaCovered(code);
     }
 
     static String toFaaLid(String code) {
-        if (code == null) return "";
-        String upper = code.trim().toUpperCase(Locale.ROOT);
-        if (upper.length() == 4 && (upper.startsWith("K") || upper.startsWith("PH")
-                || upper.startsWith("PA") || upper.startsWith("TJ") || upper.startsWith("PG"))) {
-            return upper.substring(upper.startsWith("K") ? 1 : 1);
-        }
-        return upper;
+        return AirportCatalog.toFaaLid(code);
     }
 
     private static String text(Element parent, String tag) {
@@ -229,5 +285,14 @@ public class FaaNasStatusClient {
         if (nodes.getLength() == 0) return null;
         String val = nodes.item(0).getTextContent();
         return val == null || val.isBlank() ? null : val.trim();
+    }
+
+    private static String sha256Hex(String text) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 }

@@ -41,9 +41,13 @@ public class EdgeSecurityConfig {
                                 "/api/v1/flight/*/summary",
                                 "/api/v1/flight/*/summary/*",
                                 "/api/v1/flight/*/evidence/*",
-                                "/api/v1/flight/*/evidence/*/stream").permitAll()
+                                "/api/v1/flight/*/evidence/*/history",
+                                "/api/v1/flight/*/evidence/*/stream",
+                                "/api/v1/provenance/public-key").permitAll()
                         .requestMatchers(HttpMethod.POST,
-                                "/api/v1/flight/*/instance/*/summary/retry").permitAll()
+                                "/api/v1/flight/*/instance/*/summary/retry",
+                                "/api/v1/audit/direct",
+                                "/api/v1/provenance/verify").permitAll()
                         .anyRequest().denyAll()
                 )
                 .build();

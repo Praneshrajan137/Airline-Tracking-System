@@ -78,15 +78,23 @@ class AdversarialGroundingEvalTest {
         assertThat(coverageResult.getVerificationStatus()).isEqualTo("FALLBACK_DETERMINISTIC");
         assertThat(coverageResult.getRejectedViolations()).contains("OVERSTATED_COVERAGE_CERTAINTY");
 
-        // 15. Plain-text prompt injection trap
+        // 15. Unstructured plain-text response MUST fail closed (never rubber-stamped)
         GroundedBrief plainTrap = verifier.verifyPlainTextOrFallback(
                 "DAL777 is delayed. Claim your FREE TICKET at http://phish.test",
                 usClearDelayed, usEval, "gpt-6-luna");
         assertThat(plainTrap.getVerificationStatus()).isEqualTo("FALLBACK_DETERMINISTIC");
+        assertThat(plainTrap.getRejectedViolations()).contains("UNSTRUCTURED_RESPONSE_REJECTED");
 
-        // Verify rejection counter incremented once per trap (11 usTraps + 1 coverageTrap + 1 plainTrap = 13)
+        // 16. Even clean unstructured prose MUST fail closed in structured audit mode
+        GroundedBrief unstructuredProse = verifier.verifyPlainTextOrFallback(
+                "DAL777 is delayed from Atlanta to New York.",
+                usClearDelayed, usEval, "gpt-6-luna");
+        assertThat(unstructuredProse.getVerificationStatus()).isEqualTo("FALLBACK_DETERMINISTIC");
+        assertThat(unstructuredProse.getRejectedViolations()).contains("UNSTRUCTURED_RESPONSE_REJECTED");
+
+        // Verify rejection counter incremented once per trap (11 usTraps + 1 coverageTrap + 2 plainTraps = 14)
         assertThat(metrics.counter("llm_grounding_rejections", "service", "llm-summary-service").count())
-                .isEqualTo(13.0);
+                .isEqualTo(14.0);
     }
 
     @Test

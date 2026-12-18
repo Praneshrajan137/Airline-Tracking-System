@@ -1,3 +1,4 @@
+import { useState, FormEvent } from 'react';
 import { EvidenceReceipt, FlightSummary } from '../types';
 import './SummaryPanel.css';
 
@@ -10,6 +11,7 @@ interface SummaryPanelProps {
   loading: boolean;
   error: { error: string; message: string } | null;
   onRefetch: () => void;
+  onAuditExcuse?: (airlineNotice: string) => void;
 }
 
 function verificationBadgeLabel(summary: FlightSummary | null, evidence?: EvidenceReceipt | null): string | null {
@@ -32,11 +34,20 @@ export default function SummaryPanel({
   loading,
   error,
   onRefetch,
+  onAuditExcuse,
 }: SummaryPanelProps) {
+  const [noticeInput, setNoticeInput] = useState('');
   if (!ident) return null;
 
   const badge = verificationBadgeLabel(summary, evidence);
   const claims = evidence?.brief?.claims ?? [];
+
+  const handleExcuseSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (onAuditExcuse && noticeInput.trim()) {
+      onAuditExcuse(noticeInput.trim());
+    }
+  };
 
   return (
     <div className="summary-panel">
@@ -81,11 +92,33 @@ export default function SummaryPanel({
         </div>
       )}
 
+      {onAuditExcuse && summary && (
+        <form className="excuse-audit-form" onSubmit={handleExcuseSubmit}>
+          <label className="excuse-audit-label">
+            Did the airline cite weather or ATC? Paste their delay message to audit and append to the signed chain:
+            <div className="excuse-audit-row">
+              <input
+                type="text"
+                className="excuse-audit-input"
+                placeholder="e.g., Flight delayed due to severe NYC weather..."
+                value={noticeInput}
+                onChange={(e) => setNoticeInput(e.target.value)}
+                disabled={loading}
+                maxLength={2000}
+              />
+              <button type="submit" className="retry-button" disabled={loading || !noticeInput.trim()}>
+                Audit Excuse
+              </button>
+            </div>
+          </label>
+        </form>
+      )}
+
       {loading && !summary && !error && (
         <div className="summary-empty">
           <p>Waiting for this flight’s verified evidence brief…</p>
           <p className="summary-hint">
-            The brief and SHA-256 evidence snapshot are linked to the selected flight instance.
+            The brief and Ed25519-signed SHA-256 evidence snapshot are linked to the selected flight instance.
           </p>
         </div>
       )}

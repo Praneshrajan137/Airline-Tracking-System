@@ -47,6 +47,9 @@ export interface WeatherObservation {
   observed_at: string | null;
   source: string | null;
   coverage_status: string | null;
+  window_aligned?: boolean | null;
+  selection_reason?: string | null;
+  window_observation_count?: number | null;
 }
 
 export interface NasDelayProgram {
@@ -58,12 +61,16 @@ export interface NasDelayProgram {
   effective_window: string | null;
   source: string | null;
   checked_at: string | null;
+  commercial_impact?: boolean | null;
+  classification?: string | null;
 }
 
 export interface TelemetryCoverageFlags {
   faa_nas_coverage: string | null;
   weather_coverage: string | null;
   notes: string | null;
+  temporal_alignment?: string | null;
+  raw_telemetry_source_hash?: string | null;
 }
 
 export interface DisruptionTelemetryEvent {
@@ -73,6 +80,7 @@ export interface DisruptionTelemetryEvent {
   nas_programs: NasDelayProgram[] | null;
   coverage_flags: TelemetryCoverageFlags | null;
   event_created_at: string | null;
+  airline_notice_text?: string | null;
 }
 
 export interface RuleEvaluation {
@@ -84,6 +92,8 @@ export interface RuleEvaluation {
   coverage_caveat: string | null;
   jurisdiction_note: string | null;
   rule_version: string | null;
+  rebooking_forfeiture_warning?: string | null;
+  excuse_consistency_signal?: string | null;
 }
 
 export interface ClaimItem {
@@ -102,6 +112,9 @@ export interface GroundedBrief {
   rejected_violations: string[];
   model_used: string | null;
   generated_at: string | null;
+  airline_claimed_cause?: string | null;
+  contradiction_verdict?: string | null;
+  traveler_decision_guidance?: string | null;
 }
 
 export interface EvidenceReceipt {
@@ -115,6 +128,26 @@ export interface EvidenceReceipt {
   rule_evaluation: RuleEvaluation | null;
   brief: GroundedBrief | null;
   canonical_payload_json: string | null;
+  snapshot_id?: string | null;
+  sequence_no?: number | null;
+  previous_evidence_hash?: string | null;
+  ed25519_signature?: string | null;
+  signer_key_id?: string | null;
+  public_key_pem?: string | null;
+}
+
+export interface ProvenanceVerificationResult {
+  valid: boolean;
+  sha256_matches: boolean;
+  signature_valid: boolean;
+  trusted_signer?: boolean;
+  verification_mode?: string | null;
+  expected_sha256: string | null;
+  computed_sha256: string | null;
+  signer_key_id: string | null;
+  sequence_no: number | null;
+  previous_evidence_hash: string | null;
+  diagnostic: string;
 }
 
 export interface ApiError {

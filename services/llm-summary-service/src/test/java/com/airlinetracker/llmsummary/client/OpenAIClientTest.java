@@ -265,6 +265,42 @@ class OpenAIClientTest {
         verify(0, postRequestedFor(urlEqualTo("/chat/completions")));
     }
 
+    @Test
+    @DisplayName("Grounded excuse audit sends strict json_schema and untrusted notice tags")
+    void testGenerateGroundedBrief_UsesStrictSchemaAndNoticeIsolation() {
+        stubFor(post(urlEqualTo("/chat/completions"))
+                .withRequestBody(containing("\"type\":\"json_schema\""))
+                .withRequestBody(containing("<untrusted_airline_notice>"))
+                .willReturn(okJson("""
+                        {
+                          "choices": [{
+                            "message": {
+                              "content": "{\\"headline\\":\\"UAL123 Excuse Audit\\",\\"claims\\":[{\\"statement\\":\\"UAL123 departed KORD for KLAX 60 minutes late.\\",\\"category\\":\\"STATUS\\",\\"citations\\":[\\"EV-FLT\\",\\"EV-RULE\\"]}],\\"plain_summary\\":\\"UAL123 departed 60 minutes late.\\",\\"airline_claimed_cause\\":\\"WEATHER\\",\\"contradiction_verdict\\":\\"EXCUSE_UNCORROBORATED_LOCAL_CLEAR\\",\\"traveler_decision_guidance\\":\\"Check local weather.\\"}"
+                            }
+                          }]
+                        }
+                        """)));
+
+        var event = com.airlinetracker.contracts.DisruptionTelemetryEvent.builder()
+                .flight(createTestFlightData())
+                .originWeather(com.airlinetracker.contracts.WeatherObservation.builder()
+                        .airportCode("KORD").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .destinationWeather(com.airlinetracker.contracts.WeatherObservation.builder()
+                        .airportCode("KLAX").flightCategory("VFR").coverageStatus("METAR_AVAILABLE").windowAligned(true).build())
+                .nasPrograms(java.util.List.of())
+                .coverageFlags(com.airlinetracker.contracts.TelemetryCoverageFlags.builder()
+                        .faaNasCoverage("US_FAA_COVERED").weatherCoverage("METAR_AVAILABLE").temporalAlignment("FLIGHT_WINDOW_MATCHED").build())
+                .airlineNoticeText("Delayed due to weather at ORD.")
+                .build();
+        var eval = new com.airlinetracker.llmsummary.service.DisruptionRuleEngine().evaluate(event);
+
+        var brief = openAIClient.generateGroundedBrief(event, eval);
+
+        assertThat(brief.getVerificationStatus()).isEqualTo("VERIFIED_ALL_CLAIMS");
+        assertThat(brief.getAirlineClaimedCause()).isEqualTo("WEATHER");
+        assertThat(brief.getContradictionVerdict()).isEqualTo("EXCUSE_UNCORROBORATED_LOCAL_CLEAR");
+    }
+
     /**
      * Helper method to create test flight data.
      */

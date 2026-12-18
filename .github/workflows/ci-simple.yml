@@ -23,7 +23,7 @@ jobs:
           java-version: '25'
           cache: maven
       - name: Compile all Java modules
-        run: sh ./mvnw -B -ntp -DskipTests package
+        run: mvn -B -ntp -DskipTests package
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
@@ -42,8 +43,12 @@ public class SummaryEdgeProxyController {
     }
 
     @GetMapping("/{ident}/summary/{faFlightId}")
-    public ResponseEntity<byte[]> proxyInstanceSummary(@PathVariable String ident, @PathVariable String faFlightId) {
-        return forwardGet("/api/v1/flight/" + encode(ident) + "/summary/" + encode(faFlightId));
+    public ResponseEntity<byte[]> proxyInstanceSummary(
+            @PathVariable String ident,
+            @PathVariable String faFlightId,
+            @RequestParam(required = false) Long afterSeq) {
+        String suffix = afterSeq != null ? "?afterSeq=" + afterSeq : "";
+        return forwardGet("/api/v1/flight/" + encode(ident) + "/summary/" + encode(faFlightId) + suffix);
     }
 
     @GetMapping("/{ident}/evidence/{faFlightId}")
@@ -51,9 +56,18 @@ public class SummaryEdgeProxyController {
         return forwardGet("/api/v1/flight/" + encode(ident) + "/evidence/" + encode(faFlightId));
     }
 
+    @GetMapping("/{ident}/evidence/{faFlightId}/history")
+    public ResponseEntity<byte[]> proxyEvidenceHistory(@PathVariable String ident, @PathVariable String faFlightId) {
+        return forwardGet("/api/v1/flight/" + encode(ident) + "/evidence/" + encode(faFlightId) + "/history");
+    }
+
     @GetMapping(value = "/{ident}/evidence/{faFlightId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<StreamingResponseBody> streamEvidence(@PathVariable String ident, @PathVariable String faFlightId) {
-        String target = summaryBaseUrl + "/api/v1/flight/" + encode(ident) + "/evidence/" + encode(faFlightId) + "/stream";
+    public ResponseEntity<StreamingResponseBody> streamEvidence(
+            @PathVariable String ident,
+            @PathVariable String faFlightId,
+            @RequestParam(required = false) Long afterSeq) {
+        String suffix = afterSeq != null ? "?afterSeq=" + afterSeq : "";
+        String target = summaryBaseUrl + "/api/v1/flight/" + encode(ident) + "/evidence/" + encode(faFlightId) + "/stream" + suffix;
         StreamingResponseBody body = outputStream -> {
             HttpRequest request = HttpRequest.newBuilder(URI.create(target))
                     .header("Accept", MediaType.TEXT_EVENT_STREAM_VALUE)

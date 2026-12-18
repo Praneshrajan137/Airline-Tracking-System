@@ -43,17 +43,22 @@ public class SummaryController {
     @GetMapping("/{ident}/summary/{faFlightId}")
     public ResponseEntity<?> getSummaryForFlight(
             @PathVariable @Pattern(regexp = FLIGHT_IDENT_PATTERN) String ident,
-            @PathVariable String faFlightId) {
+            @PathVariable String faFlightId,
+            @RequestParam(required = false) Long afterSeq) {
         Optional<FlightSummary> summary = summaryService.getFlightSummaryByFaFlightId(faFlightId);
         if (summary.isEmpty() || !summary.get().getIdent().equalsIgnoreCase(ident)) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(Map.of("error", "Summary not ready", "message", "A summary for this flight instance is not available yet."));
         }
         Optional<EvidenceReceipt> receipt = summaryService.getEvidenceReceiptByFaFlightId(faFlightId);
+        if (afterSeq != null && isNotAfterSequence(receipt.orElse(null), afterSeq)) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Summary not ready", "message", "Updated audit brief is still being processed."));
+        }
         return ResponseEntity.ok(toResponse(summary.get(), receipt.orElse(null)));
     }
 
-    /** Immutable SHA-256 evidence receipt endpoint. */
+    /** Immutable SHA-256 + Ed25519 signed evidence receipt endpoint (latest in chain). */
     @GetMapping("/{ident}/evidence/{faFlightId}")
     public ResponseEntity<?> getEvidenceForFlight(
             @PathVariable @Pattern(regexp = FLIGHT_IDENT_PATTERN) String ident,
@@ -66,13 +71,30 @@ public class SummaryController {
         return ResponseEntity.ok(receipt.get());
     }
 
+    /** Append-only evidence chain history for a flight instance. */
+    @GetMapping("/{ident}/evidence/{faFlightId}/history")
+    public ResponseEntity<?> getEvidenceHistoryForFlight(
+            @PathVariable @Pattern(regexp = FLIGHT_IDENT_PATTERN) String ident,
+            @PathVariable String faFlightId) {
+        List<EvidenceReceipt> history = summaryService.getEvidenceHistoryByFaFlightId(faFlightId).stream()
+                .filter(receipt -> receipt.getIdent().equalsIgnoreCase(ident))
+                .toList();
+        if (history.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Evidence not ready", "message", "No evidence snapshots recorded yet for this flight instance."));
+        }
+        return ResponseEntity.ok(history);
+    }
+
     /** Live SSE stream emitting the verified SHA-256 evidence receipt as soon as processing completes. */
     @GetMapping(value = "/{ident}/evidence/{faFlightId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamEvidenceForFlight(
             @PathVariable @Pattern(regexp = FLIGHT_IDENT_PATTERN) String ident,
-            @PathVariable String faFlightId) {
+            @PathVariable String faFlightId,
+            @RequestParam(required = false) Long afterSeq) {
         Optional<EvidenceReceipt> existing = summaryService.getEvidenceReceiptByFaFlightId(faFlightId);
-        if (existing.isPresent() && existing.get().getIdent().equalsIgnoreCase(ident)) {
+        if (existing.isPresent() && existing.get().getIdent().equalsIgnoreCase(ident)
+                && (afterSeq == null || !isNotAfterSequence(existing.get(), afterSeq))) {
             SseEmitter immediate = new SseEmitter(5_000L);
             try {
                 immediate.send(SseEmitter.event().name("evidence").data(existing.get()));
@@ -83,6 +105,10 @@ public class SummaryController {
             return immediate;
         }
         return streamRegistry.register(faFlightId, 25_000L);
+    }
+
+    private static boolean isNotAfterSequence(EvidenceReceipt receipt, long afterSeq) {
+        return receipt == null || receipt.getSequenceNo() == null || receipt.getSequenceNo() <= afterSeq;
     }
 
     /** Legacy lookup succeeds only when there is exactly one known instance. */

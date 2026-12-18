@@ -28,4 +28,11 @@ public class TelemetryCoverageFlags implements Serializable {
 
     @JsonProperty("notes")
     private String notes;
+
+    /** FLIGHT_WINDOW_MATCHED, ARCHIVED_WINDOW_MATCHED, CURRENT_ONLY_CAVEAT, DEMO_FIXTURE, or PARTIAL. */
+    @JsonProperty("temporal_alignment")
+    private String temporalAlignment;
+
+    @JsonProperty("raw_telemetry_source_hash")
+    private String rawTelemetrySourceHash;
 }

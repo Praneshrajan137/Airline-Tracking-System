@@ -1,14 +1,15 @@
-# Demo Walkthrough & Pitch Notes — FlightTruth
+# Demo Walkthrough & Pitch Notes — FlightTruth v2
 
 ## 1. Local Demo Walkthrough (Zero Paid Keys Needed)
 
-1. Start the fixture-backed stack: `.\scripts\deploy.ps1` (forces `APP_PROFILE=demo`) and verify with `pwsh -File scripts/validate-demo.ps1`.
+1. Start the fixture-backed stack: `.\scripts\deploy.ps1` (`APP_PROFILE=demo`) and verify with `pwsh -File scripts/validate-demo.ps1`.
 2. Open [http://localhost](http://localhost).
-3. **Scenario A — Disambiguation (`UAL123`):** Search `UAL123`. Two dated instances appear; no AI brief is requested until you explicitly select one instance.
-4. **Scenario B — Clear-Sky Dispute Provenance (`DAL777`):** Search `DAL777` (`DAL777-2026`, `KJFK -> KLAX`, 210 min delayed). Observe NOAA METAR (`VFR` clear conditions), zero FAA ground stops/delays, deterministic `LOCAL_WX_CLEAR_NO_NAS` + US DOT informational signal, and click **Download Evidence JSON Receipt** to save `<ident>-<faFlightId>-evidence.json` containing the `SHA-256` canonical hash.
-5. **Scenario C — International Non-US Origin Boundary (`BA178`):** Observe explicit `INCONCLUSIVE_COVERAGE` honesty where non-US ATC/weather feeds lie outside FAA NAS coverage.
+3. **Scenario A — Disambiguation (`UAL123`):** Search `UAL123`. Two dated legs appear; no AI brief runs until an instance is selected.
+4. **Scenario B — Clear-Sky Dispute + Airline Excuse Audit (`DAL777`):** Select `DAL777`, inspect the **Gate Decision Alert** (US DOT 3h+ domestic cash refund vs. rebooking catch), paste *"Delayed due to severe NYC weather"* into **Audit Excuse** to append sequence #2 on the `Ed25519`-signed chain, and export **Download Dispute Packet (.md)** + **Download SHA-256 Receipt (.json)**.
+5. **Scenario C — Non-US Boundary (`BA178`):** Observe explicit `INCONCLUSIVE_COVERAGE` honesty where non-US ATC falls outside FAA NAS coverage.
+6. **Scenario D — Direct Excuse Audit (`$0` Open Telemetry) & Verify Receipt Tabs:** Switch to **Direct Excuse Audit** to run `POST /api/v1/audit/direct`, then paste any `.json` receipt into **Verify Receipt (.json)** to validate `SHA-256` + `Ed25519` integrity.
 
 ## 2. Core Elevator Pitch (Grounded in Built Code Only)
 
-- Flight lock screens commoditize `"Gate B12 -> C4"`. Generic LLM wrappers invent causes and payout promises.
-- FlightTruth captures contemporaneous flight status alongside independent US federal telemetry (`NOAA` METAR + `FAA` NAS Status), computes deterministic statutory informational signals with explicit `INCONCLUSIVE_COVERAGE` bounds, seals the canonical JSON snapshot under `SHA-256`, and enforces deterministic fail-closed verification (`ClaimGrounderVerifier`) around every LLM claim.
+- Lock-screen widgets commoditize `"Gate B12 -> C4"`. Generic AI chatbots paraphrase status and hallucinate causes or payouts.
+- FlightTruth v2 continuously archives ephemeral FAA NAS advisories and time-aligned NOAA METAR windows, filters noisy GA/VTOL NOTAMs, audits airline delay notices via strict `json_schema` + hard deterministic invariants (`0%` escape / `0%` false rejections across a 50-scenario corpus), and exports `Ed25519`-signed proof packets usable at the gate or in ClaimTech/credit-card reviews.

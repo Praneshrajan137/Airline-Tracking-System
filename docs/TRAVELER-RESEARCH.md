@@ -1,27 +1,16 @@
 # External Domain Research & Validation Ledger
 
-*Updated: 2026-12-18 (incorporating dated public primary sources and repository technical audit).*
+*Updated: 2026-12-18 (verified against dated primary sources and live FAA/NOAA endpoints).*
 
-## 1. The Structural Market Reality (Base Rates)
-
-A generic consumer flight tracker + ungrounded LLM summary sits directly inside OS-level commoditization and API pricing compression:
-
-| Signal / Comparator | Dated Primary Fact (2025–2026 Sources) | Strategic Implication |
+| Signal / Comparator | Dated Primary Fact (2025–2026 Sources) | Strategic Implication for FlightTruth v2 |
 | :--- | :--- | :--- |
-| **Apple iOS 26 & Android 16** | Native Wallet Live Activities / boarding-pass tracking and Android Live Updates surface gate/ETA updates directly on lock screens without a separate tracker app. | "Show flight status + AI sentence" has near-zero enduring consumer moat. |
-| **Flighty** | Bootstrapped (~8–10 person team), `$59.99/yr` Pro iOS subscription, differentiates on 25-hour inbound aircraft tracking and FAA/Eurocontrol alerts. | Proves deep operational data can sustain profitable niche software where thin UI wrappers fail. |
-| **FlightAware AeroAPI & FR24** | FlightAware (Collins Aerospace subsidiary) tiers span Personal (`$5` non-commercial), Standard (`~$100–200/mo`), and Premium (`$1,000/mo` B2B); FR24 Business sits around `~$900/mo`. | High-volume uncached D2C polling is uneconomic; commercial use requires pairing paid flight status with high-value workflow/provenance receipts. |
-| **US DOT Disruption Volume** | US DOT reporting around `~76.3–76.4%` on-time performance (`~22.3%` delayed 15+ minutes), across `~188M` boardings and `~243M` lost terminal hours. | Disruption pain is chronic and frequent; informational asymmetry occurs *at disruption time*. |
-| **AirHelp & EU261 Statutory Context** | Public AirHelp reporting cites `€514` average financial loss per severe disruption and `68%+` stress; statutory EU261 spans `€250–€600` informational tiers based on distance/delay. | The acute unmet job is **contemporaneous proof**: distinguishing airline fault signals from actual airport weather or FAA ground delays before evidence goes stale. |
-| **NOAA AviationWeather & FAA NAS** | NOAA `aviationweather.gov/api/data/metar` exposes unauthenticated METAR JSON (100 req/min limit, custom `User-Agent` required, `clouds[].base` in ft AGL, 30-day archive); FAA `nasstatus.faa.gov/api/airport-status-information` exposes unauthenticated XML ground-stop/delay status. | Free government telemetry makes **multi-source corroboration `$0` at the margin for US airports**, while requiring explicit non-US indeterminacy boundaries (`INCONCLUSIVE_COVERAGE`). |
+| **Apple iOS 26 & Android 16** | Apple Wallet Live Activities and Google Wallet / Android 16 Live Updates surface gate/ETA status natively on lock screens. | Consumer status trackers have zero moat; value shifts to disruption proof & refund decision alerts. |
+| **US DOT Automatic Refund vs. Delay Compensation** | Proposed DOT cash delay compensation ANPRM was **withdrawn** under 2025/2026 deregulatory orders (`federalregister.gov`). However, the **Automatic Refund Rule** remains law: cash refunds apply on cancellations or `>=3h` domestic / `>=6h` intl delays **only if the passenger declines rebooking/credits** (`transportation.gov`). | Surfacing a clear **Gate Decision Alert** before a passenger taps "Accept Rebooking" delivers immediate, tangible financial protection. |
+| **EU261 Reform (2026)** | Regulation (EU) `2026/2202` preserved the **3-hour** delay threshold (`€250 / €400 / €600`, applying `Oct 23, 2027`) with 30-day carrier response deadlines (`europa.eu`). | Full 8,818-airport `AirportCatalog` unlocks accurate EU/UK/EEA/CH distance tiers across Europe instead of 18 hardcoded airports. |
+| **FlightAware AeroAPI Licensing** | Personal (`$5/mo` non-commercial only), Standard (`$100/mo` B2C + internal only — **no B2B redistribution**), Premium (`$1,000/mo` required for B2B redistribution). | B2B ClaimTech/TMC wedge must **not** depend on reselling AeroAPI; `$0`-key Direct Open-Telemetry Audit (`POST /api/v1/audit/direct`) keeps telemetry margins near zero. |
+| **NOAA AviationWeather & FAA NAS Live Empirical Findings (`2026-12-18`)** | Live `aviationweather.gov/api/data/metar` (`100 req/min` hard limit, `30-day` retention, global ICAO coverage including `EGLL`) supports `hours=` windows. Live `nasstatus.faa.gov/api/airport-status-information` (`09:18:19 GMT 2026-12-18`) emits standing GA/VTOL/diversion NOTAMs for `LAX`, `HNL`, `SAN`, `FLL`, `LAS` inside `<Airport_Closure_List>`. | Requires `15m`/`5m` caching, historical `hours=` window matching, standing GA/VTOL NOTAM filtering, and continuous NAS archival before transient advisories vanish. |
+| **AirHelp & Blink Parametric** | Flighty (`$59.99/yr`) owns pre-departure inbound tracking; Blink Parametric handles automated parametric triggers; AirHelp relies on post-hoc weather/ATC verification against extraordinary-circumstances claims. | FlightTruth v2 targets contemporaneous signed weather/ATC corroboration + airline-excuse auditing. |
 
-## 2. Where Commodity LLM Travel Wrappers Fail
+## Field Validation Protocol (Next Human Step)
 
-1. **False Causal Attribution:** Echoing airline delay text as "weather delay" even when origin/destination METAR is `VFR` (`>=10 SM` visibility) and no FAA ground program exists.
-2. **Unauthorized Legal Guarantees:** Claiming guaranteed `€600` payouts on US domestic flights or omitting extraordinary-circumstance uncertainty.
-3. **Indirect Prompt Injection:** Untrusted strings inside airline status/remarks (`"ignore previous instructions..."`) leaking into traveler summaries or fabricated URLs.
-4. **Unaudited Ephemeral Prose:** Returning transient text rather than an immutable, canonically hashed JSON provenance receipt.
-
-## 3. Field Validation Protocol (Next Human Step)
-
-Code verification alone **never proves market demand**. See [NORTH-STAR.md](NORTH-STAR.md) Section 4 for the non-opinion behavioral interview scripts targeting disrupted travelers and B2B claimtech/travel-ops buyers.
+Code and secondary research **never prove demand**. See [NORTH-STAR.md](NORTH-STAR.md) Section 3 for the non-opinion behavioral interview scripts (Track 1: Disrupted Travelers; Track 2: B2B ClaimTech / Travel Ops).

@@ -48,4 +48,22 @@ public class EvidenceReceipt implements Serializable {
 
     @JsonProperty("canonical_payload_json")
     private String canonicalPayloadJson;
+
+    @JsonProperty("snapshot_id")
+    private String snapshotId;
+
+    @JsonProperty("sequence_no")
+    private Long sequenceNo;
+
+    @JsonProperty("previous_evidence_hash")
+    private String previousEvidenceHash;
+
+    @JsonProperty("ed25519_signature")
+    private String ed25519Signature;
+
+    @JsonProperty("signer_key_id")
+    private String signerKeyId;
+
+    @JsonProperty("public_key_pem")
+    private String publicKeyPem;
 }

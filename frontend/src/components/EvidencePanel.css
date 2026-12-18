@@ -32,7 +32,14 @@
   color: #0f172a;
 }
 
-.receipt-download-btn {
+.evidence-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.receipt-download-btn,
+.packet-download-btn {
   padding: 8px 14px;
   font-size: 13px;
   font-weight: 600;
@@ -43,8 +50,69 @@
   cursor: pointer;
 }
 
+.packet-download-btn {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #166534;
+}
+
 .receipt-download-btn:hover {
   background: #dbeafe;
+}
+
+.packet-download-btn:hover {
+  background: #dcfce7;
+}
+
+.temporal-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.excuse-audit-banner {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+}
+
+.excuse-audit-banner.signal-excuse_uncorroborated_local_clear {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.decision-alert {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+  color: #1e3a8a;
+  font-size: 13px;
+}
+
+.non-commercial-notam {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.hash-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 
 .evidence-block {

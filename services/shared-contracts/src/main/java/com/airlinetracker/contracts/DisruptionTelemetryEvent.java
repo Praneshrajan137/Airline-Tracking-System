@@ -41,4 +41,10 @@ public class DisruptionTelemetryEvent implements Serializable {
 
     @JsonProperty("event_created_at")
     private Instant eventCreatedAt;
+
+    @JsonProperty("airline_notice_text")
+    private String airlineNoticeText;
+
+    @JsonProperty("weather_window_history")
+    private List<WeatherObservation> weatherWindowHistory;
 }

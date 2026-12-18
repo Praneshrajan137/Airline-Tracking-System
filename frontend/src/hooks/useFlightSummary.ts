@@ -12,11 +12,26 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
   const [evidence, setEvidence] = useState<EvidenceReceipt | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
-  const [retryRequest, setRetryRequest] = useState<{ faFlightId: string; sequence: number } | null>(null);
+  const [retryRequest, setRetryRequest] = useState<{
+    faFlightId: string;
+    sequence: number;
+    airlineNotice?: string;
+    afterSeq?: number;
+  } | null>(null);
   const retrySequence = useRef(0);
+  const latestSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (evidence?.fa_flight_id === faFlightId && typeof evidence.sequence_no === 'number') {
+      latestSeqRef.current = evidence.sequence_no;
+    } else {
+      latestSeqRef.current = 0;
+    }
+  }, [evidence, faFlightId]);
 
   useEffect(() => {
     if (!ident || !faFlightId) {
+      latestSeqRef.current = 0;
       setSummary(null);
       setEvidence(null);
       setError(null);
@@ -31,14 +46,17 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
     const deadline = Date.now() + MAX_WAIT_MS;
     let summaryRequested = false;
     let requestRejected = false;
+    const activeNotice = retryRequest?.faFlightId === faFlightId ? retryRequest.airlineNotice : undefined;
+    const afterSeq = retryRequest?.faFlightId === faFlightId ? retryRequest.afterSeq : undefined;
     setSummary(null);
     setEvidence(null);
     setError(null);
     setLoading(true);
 
-    const summaryUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/summary/${encodeURIComponent(faFlightId)}`;
+    const afterQuery = typeof afterSeq === 'number' ? `?afterSeq=${afterSeq}` : '';
+    const summaryUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/summary/${encodeURIComponent(faFlightId)}${afterQuery}`;
     const evidenceUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/evidence/${encodeURIComponent(faFlightId)}`;
-    const streamUrl = `${evidenceUrl}/stream`;
+    const streamUrl = `${evidenceUrl}/stream${afterQuery}`;
     const retryUrl = `${API_BASE}/flight/${encodeURIComponent(ident)}/instance/${encodeURIComponent(faFlightId)}/summary/retry`;
 
     const remainingTime = () => Math.max(0, deadline - Date.now());
@@ -117,9 +135,18 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
     const requestSummary = async () => {
       const remaining = remainingTime();
       if (remaining <= 0) throw new RequestTimeoutError();
+      const requestInit: RequestInit = activeNotice && activeNotice.trim().length > 0
+        ? {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ airline_notice: activeNotice.trim() }),
+            signal: requestController.signal,
+          }
+        : { method: 'POST', signal: requestController.signal };
+
       const { response, data } = await fetchJsonWithTimeout<ApiError>(
         retryUrl,
-        { method: 'POST', signal: requestController.signal },
+        requestInit,
         Math.min(REQUEST_TIMEOUT_MS, remaining),
       );
       if (cancelled) return;
@@ -223,6 +250,11 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
             setLoading(false);
             return;
           }
+          if (activeNotice) {
+            // Wait briefly for the appended Kafka snapshot to be saved before reading GET /summary
+            scheduleNextPoll();
+            return;
+          }
         } catch (requestError) {
           if (!cancelled) {
             setError({
@@ -253,5 +285,18 @@ export function useFlightSummary(ident: string | null, faFlightId: string | null
       setRetryRequest({ faFlightId, sequence: ++retrySequence.current });
     }
   }, [faFlightId]);
-  return { summary, evidence, loading, error, refetch };
+
+  const auditExcuse = useCallback((airlineNotice: string) => {
+    if (faFlightId && airlineNotice.trim()) {
+      const prevSeq = latestSeqRef.current > 0 ? latestSeqRef.current : 1;
+      setRetryRequest({
+        faFlightId,
+        sequence: ++retrySequence.current,
+        airlineNotice: airlineNotice.trim(),
+        afterSeq: prevSeq,
+      });
+    }
+  }, [faFlightId]);
+
+  return { summary, evidence, loading, error, refetch, auditExcuse };
 }

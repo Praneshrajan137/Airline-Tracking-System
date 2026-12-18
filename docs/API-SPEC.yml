@@ -1,18 +1,19 @@
 openapi: 3.0.3
 info:
-  title: FlightTruth — Aviation Disruption Provenance & Grounded Summary API
-  version: 2.0.0
+  title: FlightTruth — Time-Aligned Aviation Provenance & Excuse Auditing API
+  version: 2.1.0
   description: >
     Stateless edge HTTP contract served by flightdata-service (:8080), which handles edge
-    security, Redis Lua token-bucket rate limiting, live/fixture flight lookup, NOAA METAR
-    and FAA NAS telemetry fusion, stale-cache fallback, and proxying to llm-summary-service (:8082).
+    security, Redis Lua token-bucket rate limiting, live/fixture flight lookup, time-windowed
+    NOAA METAR and commercial-filtered FAA NAS telemetry fusion, scheduled NAS archiving,
+    zero-paid-key direct route auditing, and proxying to llm-summary-service (:8082).
 servers:
   - url: http://localhost:8080
     description: Local edge entrypoint (or via nginx /api proxy on http://localhost)
 paths:
   /api/v1/flight/{ident}/candidates:
     get:
-      summary: Look up matching flight instances fused with origin/destination METAR and FAA NAS status
+      summary: Look up matching flight instances (AeroAPI or demo fixtures)
       parameters:
         - in: path
           name: ident
@@ -49,7 +50,7 @@ paths:
           description: Instance not found
   /api/v1/flight/{ident}/instance/{faFlightId}/summary/retry:
     post:
-      summary: Queue asynchronous disruption rule evaluation, SHA-256 snapshotting, and grounded summary generation
+      summary: Queue asynchronous time-aligned rule evaluation, Ed25519 snapshotting, and optional airline excuse auditing
       parameters:
         - in: path
           name: ident
@@ -61,12 +62,46 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                airline_notice:
+                  type: string
+                  maxLength: 2000
       responses:
         '202':
           description: DisruptionTelemetryEvent published to Kafka (flight-data-events)
+  /api/v1/audit/direct:
+    post:
+      summary: Run a synchronous $0-FlightAware-key direct disruption and airline-excuse audit against open NOAA + FAA feeds
+      responses:
+        '200':
+          description: Signed EvidenceReceipt (SHA-256 + Ed25519)
+        '400':
+          description: Validation error
+        '429':
+          description: Edge client summary/audit bucket exhausted
+        '503':
+          description: Downstream provenance service or Redis rate limiter unavailable
+  /api/v1/provenance/public-key:
+    get:
+      summary: Retrieve active Ed25519 public key PEM and key ID for independent receipt verification
+      responses:
+        '200':
+          description: Public key metadata
+  /api/v1/provenance/verify:
+    post:
+      summary: Verify canonical SHA-256 hash and Ed25519 signature of an exported EvidenceReceipt
+      responses:
+        '200':
+          description: ProvenanceVerificationResult
   /api/v1/flight/{ident}/summary/{faFlightId}:
     get:
-      summary: Retrieve grounded plain-text/summary response for an instance (proxied to llm-summary-service)
+      summary: Retrieve grounded summary response for an instance (proxied to llm-summary-service)
       parameters:
         - in: path
           name: ident
@@ -85,7 +120,7 @@ paths:
           description: Summary still processing or not found
   /api/v1/flight/{ident}/evidence/{faFlightId}:
     get:
-      summary: Retrieve tamper-evident SHA-256 EvidenceReceipt (telemetry, deterministic rules, verified claims)
+      summary: Retrieve latest Ed25519-signed SHA-256 EvidenceReceipt in the append-only chain
       parameters:
         - in: path
           name: ident
@@ -99,12 +134,31 @@ paths:
             type: string
       responses:
         '200':
-          description: EvidenceReceipt JSON with SHA-256 digest and canonical_payload_json
+          description: EvidenceReceipt JSON
         '404':
           description: Evidence snapshot not yet generated
+  /api/v1/flight/{ident}/evidence/{faFlightId}/history:
+    get:
+      summary: Retrieve full append-only hash-chained EvidenceReceipt history for an instance
+      parameters:
+        - in: path
+          name: ident
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: faFlightId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Ordered list of EvidenceReceipt snapshots
+        '404':
+          description: No snapshots recorded yet
   /api/v1/flight/{ident}/evidence/{faFlightId}/stream:
     get:
-      summary: Subscribe to Server-Sent Events (event name "evidence-ready") for live evidence completion
+      summary: Subscribe to Server-Sent Events (event name "evidence") for live signed receipt completion
       parameters:
         - in: path
           name: ident
@@ -133,7 +187,7 @@ paths:
           description: Legacy FlightSummaryResponse
   /api/v1/flight/{ident}:
     get:
-      summary: Legacy single-flight lookup (also triggers summary event publication)
+      summary: Legacy single-flight lookup
       parameters:
         - in: path
           name: ident

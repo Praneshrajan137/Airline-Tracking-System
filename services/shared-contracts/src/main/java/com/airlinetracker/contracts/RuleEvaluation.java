@@ -52,4 +52,10 @@ public class RuleEvaluation implements Serializable {
 
     @JsonProperty("rule_version")
     private String ruleVersion;
+
+    @JsonProperty("rebooking_forfeiture_warning")
+    private String rebookingForfeitureWarning;
+
+    @JsonProperty("excuse_consistency_signal")
+    private String excuseConsistencySignal;
 }

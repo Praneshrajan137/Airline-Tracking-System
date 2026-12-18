@@ -52,8 +52,8 @@ openai:
   api-key: ${OPENAI_API_KEY:}
   base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
   model: ${OPENAI_MODEL:gpt-6-luna}
-  max-tokens: ${OPENAI_MAX_TOKENS:150}
-  temperature: ${OPENAI_TEMPERATURE:0.7}
+  max-tokens: ${OPENAI_MAX_TOKENS:650}
+  temperature: ${OPENAI_TEMPERATURE:0.2}
   timeout-seconds: 10
   rate-limit:
     calls-per-minute: 3

@@ -251,7 +251,8 @@ class SummaryServiceTest {
                 new DisruptionRuleEngine(), new CanonicalJsonHasher(), streamRegistry);
 
         when(repository.findByFaFlightId("UAL123-1234567890-1-0")).thenReturn(Optional.empty());
-        when(evidenceRepo.findByFaFlightId("UAL123-1234567890-1-0")).thenReturn(Optional.empty());
+        when(evidenceRepo.findFirstByFaFlightIdOrderBySequenceNoDesc("UAL123-1234567890-1-0"))
+                .thenReturn(Optional.empty());
         when(repository.saveAndFlush(any(FlightSummary.class))).thenAnswer(inv -> {
             FlightSummary s = inv.getArgument(0);
             s.setGeneratedAt(Instant.parse("2026-12-18T10:05:00Z"));
@@ -272,7 +273,66 @@ class SummaryServiceTest {
         EvidenceSnapshot saved = captor.getValue();
         assertThat(saved.getEvidenceHash()).hasSize(64);
         assertThat(saved.getHashAlgorithm()).isEqualTo("SHA-256");
+        assertThat(saved.getSequenceNo()).isEqualTo(1L);
+        assertThat(saved.getPreviousEvidenceHash()).isEqualTo(EvidenceSigner.GENESIS_HASH);
+        assertThat(saved.getEd25519Signature()).isNotBlank();
         assertThat(saved.getVerificationStatus()).isEqualTo("VERIFIED_ALL_CLAIMS");
         assertThat(CanonicalJsonHasher.sha256Hex(saved.getCanonicalPayloadJson())).isEqualTo(saved.getEvidenceHash());
+    }
+
+    @Test
+    @DisplayName("Appends hash-chained snapshot when airline notice updates")
+    void testProcessTelemetryEvent_AppendsChainOnNewAirlineNotice() {
+        EvidenceSnapshotRepository evidenceRepo = mock(EvidenceSnapshotRepository.class);
+        EvidenceStreamRegistry streamRegistry = new EvidenceStreamRegistry();
+        EvidenceSigner signer = new EvidenceSigner();
+        CanonicalJsonHasher hasher = new CanonicalJsonHasher();
+        SummaryService ledgerService = new SummaryService(
+                openAIClient, repository, evidenceRepo,
+                new DisruptionRuleEngine(), hasher, streamRegistry, signer);
+
+        Instant checkedAt = Instant.parse("2026-12-18T10:04:00Z");
+        testFlightData.setCheckedAt(checkedAt);
+
+        FlightSummary existing = FlightSummary.builder()
+                .id(10L)
+                .ident("UAL123")
+                .faFlightId(testFlightData.getFaFlightId())
+                .summaryText("Initial brief")
+                .sourceCheckedAt(checkedAt)
+                .generatedAt(checkedAt)
+                .build();
+        EvidenceSnapshot priorSnap = EvidenceSnapshot.builder()
+                .snapshotId("snap-1")
+                .ident("UAL123")
+                .faFlightId(testFlightData.getFaFlightId())
+                .sequenceNo(1L)
+                .previousEvidenceHash(EvidenceSigner.GENESIS_HASH)
+                .evidenceHash("a".repeat(64))
+                .telemetryJson(hasher.toJson(DisruptionTelemetryEvent.builder().flight(testFlightData).build()))
+                .build();
+
+        when(repository.findByFaFlightId(testFlightData.getFaFlightId())).thenReturn(Optional.of(existing));
+        when(evidenceRepo.findFirstByFaFlightIdOrderBySequenceNoDesc(testFlightData.getFaFlightId()))
+                .thenReturn(Optional.of(priorSnap));
+        when(repository.saveAndFlush(any(FlightSummary.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(evidenceRepo.saveAndFlush(any(EvidenceSnapshot.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(openAIClient.generateGroundedBrief(any(), any())).thenReturn(GroundedBrief.builder()
+                .headline("UAL123 Notice Audit")
+                .plainSummary("Airline excuse audit complete.")
+                .verificationStatus("VERIFIED_ALL_CLAIMS")
+                .build());
+
+        ledgerService.processTelemetryEvent(DisruptionTelemetryEvent.builder()
+                .flight(testFlightData)
+                .airlineNoticeText("Delayed due to severe weather at LAX")
+                .build());
+
+        ArgumentCaptor<EvidenceSnapshot> captor = ArgumentCaptor.forClass(EvidenceSnapshot.class);
+        verify(evidenceRepo).saveAndFlush(captor.capture());
+        EvidenceSnapshot appended = captor.getValue();
+        assertThat(appended.getSequenceNo()).isEqualTo(2L);
+        assertThat(appended.getPreviousEvidenceHash()).isEqualTo("a".repeat(64));
+        assertThat(appended.getEd25519Signature()).isNotBlank();
     }
 }

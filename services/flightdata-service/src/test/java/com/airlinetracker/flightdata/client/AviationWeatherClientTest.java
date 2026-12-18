@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.time.Instant;
 import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
@@ -24,7 +25,7 @@ class AviationWeatherClientTest {
         client = new AviationWeatherClient(
                 WebClient.builder().baseUrl("http://localhost:" + wireMock.port()).build(),
                 false,
-                2);
+                4);
     }
 
     @AfterEach
@@ -79,15 +80,77 @@ class AviationWeatherClientTest {
         assertThat(obs.get("KJFK").getWindGustKt()).isEqualTo(28);
         assertThat(obs.get("KJFK").getCeilingFt()).isEqualTo(800);
         assertThat(obs.get("KJFK").getWxString()).isEqualTo("-RA BR");
+
+        // Second identical query is served from the 15-minute cache
+        client.getObservations("DAL400", "KORD", "KJFK");
+        verify(1, getRequestedFor(urlPathEqualTo("/metar")));
+    }
+
+    @Test
+    void selectsHistoricalStormInsideFlightWindowEvenIfCurrentSkiesAreVfr() {
+        Instant now = Instant.now();
+        long stormEpoch = now.minusSeconds(6 * 3600L).getEpochSecond();
+        long clearEpoch = now.minusSeconds(1800L).getEpochSecond();
+        Instant depScheduled = now.minusSeconds(6 * 3600L);
+        Instant depActual = now.minusSeconds(5 * 3600L);
+
+        stubFor(get(urlPathEqualTo("/metar"))
+                .withQueryParam("hours", matching("\\d+"))
+                .willReturn(okJson(String.format("""
+                        [
+                          {"icaoId":"KATL","obsTime":%d,"fltCat":"VFR","visib":"10+"},
+                          {"icaoId":"KATL","obsTime":%d,"fltCat":"IFR","visib":"1 1/2","wxString":"TSRA","wgst":38,"clouds":[{"cover":"OVC","base":600}]},
+                          {"icaoId":"KJFK","obsTime":%d,"fltCat":"VFR","visib":"10+"}
+                        ]
+                        """, clearEpoch, stormEpoch, clearEpoch))));
+
+        var result = client.getObservationsForWindow(
+                "DAL777", "KATL", "KJFK",
+                depScheduled, depActual,
+                now.minusSeconds(3600L), now.minusSeconds(1800L));
+
+        WeatherObservation orig = result.selectedByAirport().get("KATL");
+        assertThat(orig.getFlightCategory()).isEqualTo("IFR");
+        assertThat(orig.getWxString()).isEqualTo("TSRA");
+        assertThat(orig.getWindowAligned()).isTrue();
+        assertThat(orig.getSelectionReason()).isEqualTo("FLIGHT_WINDOW_WORST");
+        assertThat(result.anyWindowAligned()).isTrue();
+    }
+
+    @Test
+    void marksOutsideWindowObservationsAsNotAligned() {
+        Instant now = Instant.now();
+        long currentEpoch = now.minusSeconds(600L).getEpochSecond();
+        Instant oldDep = now.minusSeconds(14 * 3600L);
+
+        stubFor(get(urlPathEqualTo("/metar")).willReturn(okJson(String.format("""
+                [
+                  {"icaoId":"KATL","obsTime":%d,"fltCat":"VFR","visib":"10+"},
+                  {"icaoId":"KJFK","obsTime":%d,"fltCat":"VFR","visib":"10+"}
+                ]
+                """, currentEpoch, currentEpoch))));
+
+        var result = client.getObservationsForWindow(
+                "DAL777", "KATL", "KJFK",
+                oldDep, oldDep.plusSeconds(3600),
+                oldDep.plusSeconds(7200), oldDep.plusSeconds(10800));
+
+        assertThat(result.selectedByAirport().get("KATL").getWindowAligned()).isFalse();
+        assertThat(result.selectedByAirport().get("KATL").getSelectionReason()).isEqualTo("LATEST_ONLY_OUTSIDE_WINDOW");
+        assertThat(result.anyWindowAligned()).isFalse();
     }
 
     @Test
     void enforcesMinuteBudgetAndReturnsUnavailableWhenUpstreamFails() {
+        AviationWeatherClient tightClient = new AviationWeatherClient(
+                WebClient.builder().baseUrl("http://localhost:" + wireMock.port()).build(),
+                false,
+                2);
         stubFor(get(urlPathEqualTo("/metar")).willReturn(aResponse().withStatus(503)));
 
-        Map<String, WeatherObservation> first = client.getObservations("UAL123", "KORD", "KLAX");
-        Map<String, WeatherObservation> second = client.getObservations("UAL123", "KORD", "KLAX");
-        Map<String, WeatherObservation> thirdBlockedByBudget = client.getObservations("UAL123", "KORD", "KLAX");
+        Map<String, WeatherObservation> first = tightClient.getObservations("UAL123", "KORD", "KLAX");
+        Map<String, WeatherObservation> second = tightClient.getObservations("UAL123", "KORD", "KLAX");
+        Map<String, WeatherObservation> thirdBlockedByBudget = tightClient.getObservations("UAL123", "KORD", "KLAX");
 
         assertThat(first.get("KORD").getCoverageStatus()).isEqualTo("UNAVAILABLE");
         assertThat(second.get("KLAX").getCoverageStatus()).isEqualTo("UNAVAILABLE");
@@ -103,6 +166,7 @@ class AviationWeatherClientTest {
 
         assertThat(obs.get("KJFK").getFlightCategory()).isEqualTo("MVFR");
         assertThat(obs.get("KJFK").getCoverageStatus()).isEqualTo("DEMO_FIXTURE");
+        assertThat(obs.get("KJFK").getWindowAligned()).isTrue();
         verify(0, getRequestedFor(urlPathEqualTo("/metar")));
     }
 }

@@ -1,0 +1,134 @@
+package com.airlinetracker.flightdata.controller;
+
+import com.airlinetracker.contracts.AirportCatalog;
+import com.airlinetracker.contracts.DirectAuditRequest;
+import com.airlinetracker.contracts.DisruptionTelemetryEvent;
+import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.flightdata.service.FlightDataService;
+import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClient;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Optional;
+
+/**
+ * Edge controller for zero-paid-key direct open-telemetry disruption audits and cryptographic
+ * Ed25519 receipt verification.
+ */
+@RestController
+@RequestMapping("/api/v1")
+@Validated
+public class ProvenanceEdgeController {
+    private final FlightDataService flightDataService;
+    private final RestClient restClient;
+    private final boolean demoMode;
+
+    public ProvenanceEdgeController(
+            FlightDataService flightDataService,
+            @Value("${summary.service.base-url:http://localhost:8082}") String summaryBaseUrl,
+            @Value("${demo.enabled:false}") boolean demoMode) {
+        this.flightDataService = flightDataService;
+        this.restClient = RestClient.builder().baseUrl(summaryBaseUrl.replaceAll("/+$", "")).build();
+        this.demoMode = demoMode;
+    }
+
+    @GetMapping("/provenance/public-key")
+    public ResponseEntity<byte[]> proxyPublicKey() {
+        return forwardGet("/api/v1/provenance/public-key");
+    }
+
+    @PostMapping("/provenance/verify")
+    public ResponseEntity<byte[]> proxyVerifyReceipt(@RequestBody String rawReceiptJson) {
+        return forwardPost("/api/v1/provenance/verify", rawReceiptJson);
+    }
+
+    @PostMapping("/audit/direct")
+    public ResponseEntity<byte[]> directAudit(@Valid @RequestBody DirectAuditRequest request) {
+        String ident = request.getIdent().trim().toUpperCase(Locale.ROOT);
+        String originIcao = AirportCatalog.toIcao(request.getOrigin());
+        String destIcao = AirportCatalog.toIcao(request.getDestination());
+        Optional<AirportCatalog.AirportInfo> originInfo = AirportCatalog.findByCode(originIcao);
+        Optional<AirportCatalog.AirportInfo> destInfo = AirportCatalog.findByCode(destIcao);
+
+        Instant now = Instant.now();
+        String faFlightId = ident + "-DIRECT-" + now.toEpochMilli();
+        String status = request.getStatus() != null && !request.getStatus().isBlank()
+                ? request.getStatus().trim()
+                : "Delayed";
+
+        FlightData flight = FlightData.builder()
+                .faFlightId(faFlightId)
+                .ident(ident)
+                .status(status)
+                .origin(originIcao)
+                .originCity(originInfo.map(AirportCatalog.AirportInfo::city).orElse(null))
+                .originName(originInfo.map(AirportCatalog.AirportInfo::name).orElse(null))
+                .destination(destIcao)
+                .destinationCity(destInfo.map(AirportCatalog.AirportInfo::city).orElse(null))
+                .destinationName(destInfo.map(AirportCatalog.AirportInfo::name).orElse(null))
+                .scheduledOut(request.getScheduledOut())
+                .actualOut(request.getActualOut())
+                .scheduledIn(request.getScheduledIn())
+                .actualIn(request.getActualIn())
+                .checkedAt(now)
+                .dataSource(demoMode ? "Direct Demo Open-Telemetry Audit" : "Direct Open-Telemetry Audit (NOAA + FAA)")
+                .cacheStatus(demoMode ? "DEMO_FIXTURE" : "LIVE")
+                .build();
+
+        DisruptionTelemetryEvent event = flightDataService.buildTelemetryEvent(flight, request.getAirlineNotice());
+        return forwardPost("/api/v1/audit/direct", event);
+    }
+
+    private ResponseEntity<byte[]> forwardGet(String path) {
+        try {
+            ResponseEntity<byte[]> upstream = restClient.get().uri(path).retrieve().toEntity(byte[].class);
+            return ResponseEntity.status(upstream.getStatusCode())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(upstream.getBody());
+        } catch (HttpStatusCodeException exception) {
+            return ResponseEntity.status(exception.getStatusCode())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(exception.getResponseBodyAsByteArray());
+        } catch (Exception exception) {
+            return unavailableResponse();
+        }
+    }
+
+    private ResponseEntity<byte[]> forwardPost(String path, Object body) {
+        try {
+            ResponseEntity<byte[]> upstream = restClient.post()
+                    .uri(path)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .toEntity(byte[].class);
+            return ResponseEntity.status(upstream.getStatusCode())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(upstream.getBody());
+        } catch (HttpStatusCodeException exception) {
+            return ResponseEntity.status(exception.getStatusCode())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(exception.getResponseBodyAsByteArray());
+        } catch (Exception exception) {
+            return unavailableResponse();
+        }
+    }
+
+    private static ResponseEntity<byte[]> unavailableResponse() {
+        return ResponseEntity.status(503)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"status\":503,\"error\":\"Provenance service unavailable\",\"message\":\"The verification service is temporarily unavailable.\"}".getBytes(StandardCharsets.UTF_8));
+    }
+}

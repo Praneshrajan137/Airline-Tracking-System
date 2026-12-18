@@ -56,4 +56,13 @@ public class WeatherObservation implements Serializable {
     /** METAR_AVAILABLE, UNAVAILABLE, or DEMO_FIXTURE. */
     @JsonProperty("coverage_status")
     private String coverageStatus;
+
+    @JsonProperty("window_aligned")
+    private Boolean windowAligned;
+
+    @JsonProperty("selection_reason")
+    private String selectionReason;
+
+    @JsonProperty("window_observation_count")
+    private Integer windowObservationCount;
 }

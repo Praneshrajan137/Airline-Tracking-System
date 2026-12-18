@@ -26,6 +26,11 @@ summary:
   service:
     base-url: ${SUMMARY_SERVICE_BASE_URL:http://llm-summary-service:8082}
 
+telemetry:
+  archive:
+    enabled: ${TELEMETRY_ARCHIVE_ENABLED:true}
+    interval-ms: ${TELEMETRY_ARCHIVE_INTERVAL_MS:300000}
+
 # FlightAware API Configuration
 flightaware:
   base-url: ${FLIGHTAWARE_BASE_URL:https://aeroapi.flightaware.com/aeroapi}

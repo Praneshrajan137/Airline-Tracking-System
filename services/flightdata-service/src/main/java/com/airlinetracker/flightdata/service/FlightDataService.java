@@ -1,5 +1,6 @@
 package com.airlinetracker.flightdata.service;
 
+import com.airlinetracker.contracts.AirportCatalog;
 import com.airlinetracker.contracts.DisruptionTelemetryEvent;
 import com.airlinetracker.contracts.FlightData;
 import com.airlinetracker.contracts.TelemetryCoverageFlags;
@@ -30,6 +31,8 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,7 +41,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** Retrieves and caches candidates with stale fallback, then publishes multi-source telemetry for selected instances. */
+/** Retrieves and caches candidates with stale fallback, then publishes time-aligned multi-source telemetry. */
 @Slf4j
 @Service
 public class FlightDataService {
@@ -49,6 +52,7 @@ public class FlightDataService {
     private final FaaNasStatusClient nasStatusClient;
     private final KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate;
     private final CacheManager cacheManager;
+    private final TelemetryArchiveService archiveService;
     private final CircuitBreaker circuitBreaker;
     private final Counter cacheMissCounter;
     private final Counter cacheHitCounter;
@@ -66,9 +70,11 @@ public class FlightDataService {
             KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate,
             MeterRegistry meterRegistry,
             CircuitBreakerRegistry cbRegistry,
-            ObjectProvider<CacheManager> cacheManagerProvider) {
+            ObjectProvider<CacheManager> cacheManagerProvider,
+            ObjectProvider<TelemetryArchiveService> archiveServiceProvider) {
         this(flightAwareClient, weatherClient, nasStatusClient, kafkaTemplate,
-                meterRegistry, cbRegistry, cacheManagerProvider.getIfAvailable());
+                meterRegistry, cbRegistry, cacheManagerProvider.getIfAvailable(),
+                archiveServiceProvider.getIfAvailable());
     }
 
     public FlightDataService(
@@ -79,7 +85,7 @@ public class FlightDataService {
         this(flightAwareClient,
                 new AviationWeatherClient("http://localhost:0", true, 60),
                 new FaaNasStatusClient("http://localhost:0", true),
-                kafkaTemplate, meterRegistry, cbRegistry, (CacheManager) null);
+                kafkaTemplate, meterRegistry, cbRegistry, (CacheManager) null, null);
     }
 
     public FlightDataService(
@@ -90,11 +96,25 @@ public class FlightDataService {
             MeterRegistry meterRegistry,
             CircuitBreakerRegistry cbRegistry,
             CacheManager cacheManager) {
+        this(flightAwareClient, weatherClient, nasStatusClient, kafkaTemplate,
+                meterRegistry, cbRegistry, cacheManager, null);
+    }
+
+    public FlightDataService(
+            FlightAwareClient flightAwareClient,
+            AviationWeatherClient weatherClient,
+            FaaNasStatusClient nasStatusClient,
+            KafkaTemplate<String, DisruptionTelemetryEvent> kafkaTemplate,
+            MeterRegistry meterRegistry,
+            CircuitBreakerRegistry cbRegistry,
+            CacheManager cacheManager,
+            TelemetryArchiveService archiveService) {
         this.flightAwareClient = flightAwareClient;
         this.weatherClient = weatherClient;
         this.nasStatusClient = nasStatusClient;
         this.kafkaTemplate = kafkaTemplate;
         this.cacheManager = cacheManager;
+        this.archiveService = archiveService;
         this.circuitBreaker = cbRegistry.circuitBreaker("flightAwareApi",
                 CircuitBreakerConfig.custom().failureRateThreshold(50).slidingWindowSize(5)
                         .minimumNumberOfCalls(5).waitDurationInOpenState(Duration.ofSeconds(30))
@@ -153,9 +173,13 @@ public class FlightDataService {
         return flights.get(0);
     }
 
-    /** Assemble cross-source telemetry and publish the selected flight instance for verification. */
     public void requestSummary(FlightData flightData) {
-        DisruptionTelemetryEvent event = buildTelemetryEvent(flightData);
+        requestSummary(flightData, null);
+    }
+
+    /** Assemble time-aligned cross-source telemetry and publish the selected flight instance for verification. */
+    public void requestSummary(FlightData flightData, String airlineNotice) {
+        DisruptionTelemetryEvent event = buildTelemetryEvent(flightData, airlineNotice);
         try {
             CompletableFuture<SendResult<String, DisruptionTelemetryEvent>> published = kafkaTemplate.send(
                     flightDataTopic, flightData.getFaFlightId(), event);
@@ -170,29 +194,49 @@ public class FlightDataService {
     }
 
     public DisruptionTelemetryEvent buildTelemetryEvent(FlightData flightData) {
+        return buildTelemetryEvent(flightData, null);
+    }
+
+    public DisruptionTelemetryEvent buildTelemetryEvent(FlightData flightData, String airlineNotice) {
         String origin = flightData.getOrigin();
         String destination = flightData.getDestination();
-        Map<String, WeatherObservation> weatherMap = weatherClient.getObservations(
-                flightData.getIdent(), origin, destination);
+        Instant origStart = flightData.getScheduledOut();
+        Instant origEnd = flightData.getActualOut() != null ? flightData.getActualOut() : origStart;
+        Instant destStart = flightData.getScheduledIn();
+        Instant destEnd = flightData.getActualIn() != null ? flightData.getActualIn() : destStart;
+
+        AviationWeatherClient.WeatherQueryResult weatherResult = weatherClient.getObservationsForWindow(
+                flightData.getIdent(), origin, destination, origStart, origEnd, destStart, destEnd);
+        Map<String, WeatherObservation> weatherMap = weatherResult.selectedByAirport();
         WeatherObservation originWeather = lookupWeather(weatherMap, origin);
         WeatherObservation destinationWeather = lookupWeather(weatherMap, destination);
+
         FaaNasStatusClient.NasQueryResult nasResult = nasStatusClient.checkAirports(
                 flightData.getIdent(), origin, destination);
+        List<com.airlinetracker.contracts.NasDelayProgram> mergedNasPrograms = mergeArchivedNasPrograms(
+                nasResult, origin, destination, origStart, destEnd != null ? destEnd : origEnd);
 
         String weatherCoverage = summarizeWeatherCoverage(originWeather, destinationWeather);
-        String notes = buildCoverageNotes(nasResult.coverageStatus(), weatherCoverage);
+        String temporalAlignment = summarizeTemporalAlignment(
+                originWeather, destinationWeather, nasResult.coverageStatus());
+        String notes = buildCoverageNotes(nasResult.coverageStatus(), weatherCoverage, temporalAlignment);
+
+        String cleanNotice = (airlineNotice == null || airlineNotice.isBlank()) ? null : airlineNotice.trim();
 
         return DisruptionTelemetryEvent.builder()
                 .flight(flightData)
                 .originWeather(originWeather)
                 .destinationWeather(destinationWeather)
-                .nasPrograms(nasResult.matchingPrograms())
+                .nasPrograms(mergedNasPrograms)
                 .coverageFlags(TelemetryCoverageFlags.builder()
                         .faaNasCoverage(nasResult.coverageStatus())
                         .weatherCoverage(weatherCoverage)
+                        .temporalAlignment(temporalAlignment)
                         .notes(notes)
                         .build())
                 .eventCreatedAt(Instant.now())
+                .airlineNoticeText(cleanNotice)
+                .weatherWindowHistory(weatherResult.windowHistory())
                 .build();
     }
 
@@ -253,12 +297,35 @@ public class FlightDataService {
                 .toList();
     }
 
+    private List<com.airlinetracker.contracts.NasDelayProgram> mergeArchivedNasPrograms(
+            FaaNasStatusClient.NasQueryResult liveResult,
+            String origin,
+            String destination,
+            Instant windowStart,
+            Instant windowEnd) {
+        List<com.airlinetracker.contracts.NasDelayProgram> live = liveResult.matchingPrograms();
+        if (archiveService == null || "DEMO_FIXTURE".equals(liveResult.coverageStatus())
+                || "NON_US_NO_FAA_FEED".equals(liveResult.coverageStatus()) || windowStart == null) {
+            return live;
+        }
+        Instant bufferedStart = windowStart.minus(Duration.ofHours(2));
+        Instant bufferedEnd = (windowEnd != null ? windowEnd : windowStart.plus(Duration.ofHours(4))).plus(Duration.ofHours(1));
+        List<com.airlinetracker.contracts.NasDelayProgram> archived = archiveService.queryArchivedPrograms(
+                origin, destination, bufferedStart, bufferedEnd);
+        if (archived.isEmpty()) return live;
+        Map<String, com.airlinetracker.contracts.NasDelayProgram> combined = new LinkedHashMap<>();
+        live.forEach(p -> combined.put(p.getAirportCode() + "|" + p.getProgramType() + "|" + p.getReason(), p));
+        archived.forEach(p -> combined.putIfAbsent(p.getAirportCode() + "|" + p.getProgramType() + "|" + p.getReason(), p));
+        return new ArrayList<>(combined.values());
+    }
+
     private static WeatherObservation lookupWeather(Map<String, WeatherObservation> map, String code) {
         if (code == null || code.isBlank()) return null;
         String upper = code.trim().toUpperCase(Locale.ROOT);
         WeatherObservation direct = map.get(upper);
         if (direct != null) return direct;
-        return upper.length() == 3 ? map.get("K" + upper) : null;
+        String icao = AirportCatalog.toIcao(upper);
+        return icao != null ? map.get(icao) : null;
     }
 
     private static String summarizeWeatherCoverage(WeatherObservation origin, WeatherObservation destination) {
@@ -271,21 +338,35 @@ public class FlightDataService {
         return "UNAVAILABLE";
     }
 
+    private static String summarizeTemporalAlignment(
+            WeatherObservation origin, WeatherObservation destination, String faaCoverage) {
+        if ("DEMO_FIXTURE".equals(faaCoverage)) return "DEMO_FIXTURE";
+        boolean origAligned = origin != null && Boolean.TRUE.equals(origin.getWindowAligned());
+        boolean destAligned = destination != null && Boolean.TRUE.equals(destination.getWindowAligned());
+        if (origAligned && destAligned) return "FLIGHT_WINDOW_MATCHED";
+        if (isAvailable(origin) || isAvailable(destination)) return "CURRENT_ONLY_CAVEAT";
+        return "PARTIAL";
+    }
+
     private static boolean isAvailable(WeatherObservation wx) {
         return wx != null && ("METAR_AVAILABLE".equals(wx.getCoverageStatus())
                 || "DEMO_FIXTURE".equals(wx.getCoverageStatus()));
     }
 
-    private static String buildCoverageNotes(String faaCoverage, String weatherCoverage) {
+    private static String buildCoverageNotes(
+            String faaCoverage, String weatherCoverage, String temporalAlignment) {
         if ("NON_US_NO_FAA_FEED".equals(faaCoverage)) {
             return "Route includes non-US airspace; FAA NAS ground-program feed does not cover non-US airports.";
         }
         if ("FAA_FEED_UNAVAILABLE".equals(faaCoverage) || "UNAVAILABLE".equals(weatherCoverage) || "PARTIAL".equals(weatherCoverage)) {
             return "One or more open telemetry feeds were unavailable or partial at check time.";
         }
+        if ("CURRENT_ONLY_CAVEAT".equals(temporalAlignment)) {
+            return "Current METAR fell outside the scheduled departure/arrival window; historical storm conditions cannot be ruled out.";
+        }
         if ("DEMO_FIXTURE".equals(faaCoverage)) {
             return "Demo profile uses local sample telemetry; no external aviation feeds were contacted.";
         }
-        return "Terminal METAR and FAA NAS airport status captured for origin and destination.";
+        return "Terminal METAR window and FAA NAS airport status captured for origin and destination.";
     }
 }

@@ -15,12 +15,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
- * Orchestrates deterministic disruption evaluation, SHA-256 evidence persistence,
- * fail-closed LLM claim grounding, and SSE notifications.
+ * Orchestrates deterministic disruption evaluation, append-only hash-chained Ed25519
+ * evidence persistence, fail-closed LLM claim grounding, and SSE notifications.
  */
 @Service
 @Slf4j
@@ -32,6 +35,7 @@ public class SummaryService {
     private final DisruptionRuleEngine ruleEngine;
     private final CanonicalJsonHasher hasher;
     private final EvidenceStreamRegistry streamRegistry;
+    private final EvidenceSigner evidenceSigner;
 
     @Autowired
     public SummaryService(
@@ -40,19 +44,32 @@ public class SummaryService {
             EvidenceSnapshotRepository evidenceRepository,
             DisruptionRuleEngine ruleEngine,
             CanonicalJsonHasher hasher,
-            EvidenceStreamRegistry streamRegistry) {
+            EvidenceStreamRegistry streamRegistry,
+            EvidenceSigner evidenceSigner) {
         this.openAIClient = openAIClient;
         this.repository = repository;
         this.evidenceRepository = evidenceRepository;
         this.ruleEngine = ruleEngine;
         this.hasher = hasher;
         this.streamRegistry = streamRegistry;
+        this.evidenceSigner = evidenceSigner;
+    }
+
+    /** Convenience constructor preserving compatibility with existing 6-arg tests. */
+    public SummaryService(
+            OpenAIClient openAIClient,
+            FlightSummaryRepository repository,
+            EvidenceSnapshotRepository evidenceRepository,
+            DisruptionRuleEngine ruleEngine,
+            CanonicalJsonHasher hasher,
+            EvidenceStreamRegistry streamRegistry) {
+        this(openAIClient, repository, evidenceRepository, ruleEngine, hasher, streamRegistry, new EvidenceSigner());
     }
 
     /** Convenience constructor for isolated unit tests focusing on summary persistence. */
     public SummaryService(OpenAIClient openAIClient, FlightSummaryRepository repository) {
         this(openAIClient, repository, null, new DisruptionRuleEngine(),
-                new CanonicalJsonHasher(), new EvidenceStreamRegistry());
+                new CanonicalJsonHasher(), new EvidenceStreamRegistry(), new EvidenceSigner());
     }
 
     @Transactional
@@ -61,10 +78,11 @@ public class SummaryService {
         log.debug("Processing telemetry event for {} ({})", flightData.getIdent(), flightData.getFaFlightId());
 
         Optional<FlightSummary> existingSummary = repository.findByFaFlightId(flightData.getFaFlightId());
-        if (existingSummary.isPresent()
-                && flightData.getCheckedAt() != null
-                && existingSummary.get().getSourceCheckedAt() != null
-                && !flightData.getCheckedAt().isAfter(existingSummary.get().getSourceCheckedAt())) {
+        Optional<EvidenceSnapshot> previousSnapshot = evidenceRepository != null
+                ? evidenceRepository.findFirstByFaFlightIdOrderBySequenceNoDesc(flightData.getFaFlightId())
+                : Optional.empty();
+
+        if (isDuplicateUnchangedEvent(existingSummary, previousSnapshot, flightData, event.getAirlineNoticeText())) {
             log.debug("Skipping duplicate event for unchanged flight instance {}", flightData.getFaFlightId());
             return;
         }
@@ -75,29 +93,100 @@ public class SummaryService {
             return;
         }
 
+        persistAndBroadcast(event, existingSummary, previousSnapshot);
+    }
+
+    /** Synchronous audit entrypoint (used by $0-key Direct Audit and verified B2B callers). */
+    @Transactional
+    public EvidenceReceipt processDirectAudit(DisruptionTelemetryEvent event) {
+        FlightData flightData = event.getFlight();
+        if (flightData.getCheckedAt() == null) {
+            flightData.setCheckedAt(Instant.now());
+        }
+        if (flightData.getFaFlightId() == null || flightData.getFaFlightId().isBlank()) {
+            flightData.setFaFlightId(flightData.getIdent() + "-DIRECT-" + Instant.now().toEpochMilli());
+        }
+        Optional<FlightSummary> existingSummary = repository.findByFaFlightId(flightData.getFaFlightId());
+        Optional<EvidenceSnapshot> previousSnapshot = evidenceRepository != null
+                ? evidenceRepository.findFirstByFaFlightIdOrderBySequenceNoDesc(flightData.getFaFlightId())
+                : Optional.empty();
+        return persistAndBroadcast(event, existingSummary, previousSnapshot);
+    }
+
+    private EvidenceReceipt persistAndBroadcast(
+            DisruptionTelemetryEvent event,
+            Optional<FlightSummary> existingSummary,
+            Optional<EvidenceSnapshot> previousSnapshot) {
+        FlightData flightData = event.getFlight();
         RuleEvaluation evaluation = ruleEngine.evaluate(event);
         CanonicalJsonHasher.CanonicalEvidence canonical =
                 hasher.hashEvidence(event, evaluation, flightData.getCheckedAt());
         GroundedBrief brief = openAIClient.generateGroundedBrief(event, evaluation);
 
         FlightSummary savedSummary = saveSummaryRecord(existingSummary, flightData, brief.getPlainSummary());
-        EvidenceSnapshot snapshot = evidenceRepository.findByFaFlightId(flightData.getFaFlightId())
-                .orElseGet(EvidenceSnapshot::new);
-        snapshot.setIdent(flightData.getIdent());
-        snapshot.setFaFlightId(flightData.getFaFlightId());
-        snapshot.setEvidenceHash(canonical.sha256Hex());
-        snapshot.setHashAlgorithm("SHA-256");
-        snapshot.setVerificationStatus(brief.getVerificationStatus());
-        snapshot.setCanonicalPayloadJson(canonical.canonicalPayloadJson());
-        snapshot.setTelemetryJson(hasher.toJson(event));
-        snapshot.setRuleEvaluationJson(hasher.toJson(evaluation));
-        snapshot.setBriefJson(hasher.toJson(brief));
-        snapshot.setSourceCheckedAt(flightData.getCheckedAt());
-        snapshot.setGeneratedAt(savedSummary.getGeneratedAt());
-        EvidenceSnapshot savedSnapshot = evidenceRepository.saveAndFlush(snapshot);
 
-        streamRegistry.publish(toReceipt(savedSnapshot));
-        log.info("Saved verified SHA-256 evidence {} for {}", savedSnapshot.getEvidenceHash(), flightData.getFaFlightId());
+        long sequenceNo = previousSnapshot.map(prev -> prev.getSequenceNo() + 1L).orElse(1L);
+        String previousHash = previousSnapshot.map(EvidenceSnapshot::getEvidenceHash)
+                .orElse(EvidenceSigner.GENESIS_HASH);
+        String snapshotId = UUID.randomUUID().toString();
+        String signature = evidenceSigner.signEnvelope(
+                snapshotId, sequenceNo, previousHash, canonical.sha256Hex(), evaluation.getRuleVersion());
+
+        EvidenceSnapshot snapshot = EvidenceSnapshot.builder()
+                .snapshotId(snapshotId)
+                .ident(flightData.getIdent())
+                .faFlightId(flightData.getFaFlightId())
+                .sequenceNo(sequenceNo)
+                .previousEvidenceHash(previousHash)
+                .evidenceHash(canonical.sha256Hex())
+                .hashAlgorithm("SHA-256")
+                .ed25519Signature(signature)
+                .signerKeyId(evidenceSigner.getSignerKeyId())
+                .publicKeyPem(evidenceSigner.getPublicKeyPem())
+                .verificationStatus(brief.getVerificationStatus())
+                .canonicalPayloadJson(canonical.canonicalPayloadJson())
+                .telemetryJson(hasher.toJson(event))
+                .ruleEvaluationJson(hasher.toJson(evaluation))
+                .briefJson(hasher.toJson(brief))
+                .sourceCheckedAt(flightData.getCheckedAt())
+                .generatedAt(savedSummary.getGeneratedAt())
+                .build();
+
+        EvidenceSnapshot savedSnapshot = evidenceRepository.saveAndFlush(snapshot);
+        EvidenceReceipt receipt = toReceipt(savedSnapshot);
+        streamRegistry.publish(receipt);
+        log.info("Appended signed evidence seq={} hash={} for {}",
+                sequenceNo, savedSnapshot.getEvidenceHash(), flightData.getFaFlightId());
+        return receipt;
+    }
+
+    private boolean isDuplicateUnchangedEvent(
+            Optional<FlightSummary> existingSummary,
+            Optional<EvidenceSnapshot> previousSnapshot,
+            FlightData flightData,
+            String incomingNotice) {
+        if (existingSummary.isEmpty()
+                || flightData.getCheckedAt() == null
+                || existingSummary.get().getSourceCheckedAt() == null
+                || flightData.getCheckedAt().isAfter(existingSummary.get().getSourceCheckedAt())) {
+            return false;
+        }
+        if (previousSnapshot.isEmpty()) {
+            return incomingNotice == null || incomingNotice.isBlank();
+        }
+        try {
+            DisruptionTelemetryEvent prevEvent = hasher.fromJson(
+                    previousSnapshot.get().getTelemetryJson(), DisruptionTelemetryEvent.class);
+            String prevNotice = normalizeBlank(prevEvent != null ? prevEvent.getAirlineNoticeText() : null);
+            String nextNotice = normalizeBlank(incomingNotice);
+            return Objects.equals(prevNotice, nextNotice);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static String normalizeBlank(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 
     /** Legacy helper delegating bare FlightData events into the telemetry pipeline. */
@@ -124,7 +213,15 @@ public class SummaryService {
 
     public Optional<EvidenceReceipt> getEvidenceReceiptByFaFlightId(String faFlightId) {
         if (evidenceRepository == null) return Optional.empty();
-        return evidenceRepository.findByFaFlightId(faFlightId).map(this::toReceipt);
+        return evidenceRepository.findFirstByFaFlightIdOrderBySequenceNoDesc(faFlightId).map(this::toReceipt);
+    }
+
+    public List<EvidenceReceipt> getEvidenceHistoryByFaFlightId(String faFlightId) {
+        if (evidenceRepository == null) return List.of();
+        return evidenceRepository.findAllByFaFlightIdOrderBySequenceNoAsc(faFlightId)
+                .stream()
+                .map(this::toReceipt)
+                .toList();
     }
 
     public Optional<String> getSummaryByIdent(String ident) {
@@ -176,6 +273,12 @@ public class SummaryService {
                 .ruleEvaluation(hasher.fromJson(snapshot.getRuleEvaluationJson(), RuleEvaluation.class))
                 .brief(hasher.fromJson(snapshot.getBriefJson(), GroundedBrief.class))
                 .canonicalPayloadJson(snapshot.getCanonicalPayloadJson())
+                .snapshotId(snapshot.getSnapshotId())
+                .sequenceNo(snapshot.getSequenceNo())
+                .previousEvidenceHash(snapshot.getPreviousEvidenceHash())
+                .ed25519Signature(snapshot.getEd25519Signature())
+                .signerKeyId(snapshot.getSignerKeyId())
+                .publicKeyPem(snapshot.getPublicKeyPem())
                 .build();
     }
 }

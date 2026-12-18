@@ -563,6 +563,7 @@ class E2EFlightTrackingIntegrationTest {
             org.awaitility.Awaitility.await()
                     .atMost(java.time.Duration.ofSeconds(30))
                     .pollInterval(java.time.Duration.ofMillis(500))
+                    .ignoreExceptionsInstanceOf(RestClientException.class)
                     .untilAsserted(() -> {
                         ResponseEntity<com.airlinetracker.contracts.EvidenceReceipt> first = restTemplate.getForEntity(
                                 EDGE_BASE_URL + "/api/v1/flight/EVD601/evidence/" + candidate.getFaFlightId(),
@@ -572,8 +573,21 @@ class E2EFlightTrackingIntegrationTest {
                         assertThat(receipt).isNotNull();
                         assertThat(receipt.getHashAlgorithm()).isEqualTo("SHA-256");
                         assertThat(receipt.getEvidenceHash()).matches("^[0-9a-f]{64}$");
+                        assertThat(receipt.getEd25519Signature()).isNotBlank();
+                        assertThat(receipt.getPublicKeyPem()).contains("BEGIN PUBLIC KEY");
+                        assertThat(receipt.getSequenceNo()).isEqualTo(1L);
                         assertThat(receipt.getRuleEvaluation()).isNotNull();
                         assertThat(receipt.getBrief()).isNotNull();
+
+                        ResponseEntity<com.airlinetracker.contracts.ProvenanceVerificationResult> verified = restTemplate.postForEntity(
+                                EDGE_BASE_URL + "/api/v1/provenance/verify",
+                                receipt,
+                                com.airlinetracker.contracts.ProvenanceVerificationResult.class);
+                        assertThat(verified.getStatusCode()).isEqualTo(HttpStatus.OK);
+                        assertThat(verified.getBody()).isNotNull();
+                        assertThat(verified.getBody().isValid()).isTrue();
+                        assertThat(verified.getBody().isSha256Matches()).isTrue();
+                        assertThat(verified.getBody().isSignatureValid()).isTrue();
 
                         ResponseEntity<com.airlinetracker.contracts.EvidenceReceipt> second = restTemplate.getForEntity(
                                 EDGE_BASE_URL + "/api/v1/flight/EVD601/evidence/" + candidate.getFaFlightId(),
@@ -719,6 +733,11 @@ class E2EFlightTrackingIntegrationTest {
      */
     private String createOpenAIResponseJson(String ident) {
         String flightNumber = ident.substring(3); // Extract number part
+        String rawBriefJson = String.format(
+                """
+                {"headline":"United Flight %s (%s) En Route","claims":[{"statement":"United Flight %s (%s) is currently En Route from KORD to KLAX.","category":"STATUS","citations":["EV-FLT"]}],"plain_summary":"United Flight %s (%s) is currently En Route from Chicago (KORD) to Los Angeles (KLAX).","airline_claimed_cause":"NONE","contradiction_verdict":"NO_AIRLINE_EXCUSE_SUPPLIED","traveler_decision_guidance":"Track live flight updates."}""",
+                flightNumber, ident, flightNumber, ident, flightNumber, ident);
+        String contentJson = rawBriefJson.replace("\\", "\\\\").replace("\"", "\\\"");
         return String.format("""
                 {
                     "id": "chatcmpl-test",
@@ -729,7 +748,7 @@ class E2EFlightTrackingIntegrationTest {
                         "index": 0,
                         "message": {
                             "role": "assistant",
-                            "content": "United Flight %s (%s) is currently En Route from Chicago (KORD) to Los Angeles (KLAX). The flight departed 5 minutes late at 12:05 UTC and is scheduled to arrive at 18:30 UTC."
+                            "content": "%s"
                         },
                         "finish_reason": "stop"
                     }],
@@ -739,7 +758,7 @@ class E2EFlightTrackingIntegrationTest {
                         "total_tokens": 150
                     }
                 }
-                """, Instant.now().getEpochSecond(), flightNumber, ident);
+                """, Instant.now().getEpochSecond(), contentJson);
     }
 }
 

@@ -8,10 +8,14 @@ import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 
-/** Immutable SHA-256 evidence snapshot capturing telemetry, rule evaluation, and verified brief. */
+/**
+ * Append-only, hash-chained, Ed25519-signed evidence snapshot capturing telemetry,
+ * deterministic rule evaluation, and verified grounded brief.
+ */
 @Entity
 @Table(name = "evidence_snapshots", indexes = {
-        @Index(name = "idx_evidence_ident", columnList = "ident")
+        @Index(name = "idx_evidence_ident", columnList = "ident"),
+        @Index(name = "idx_evidence_fa_flight_seq", columnList = "fa_flight_id,sequence_no")
 })
 @Data
 @Builder
@@ -23,17 +27,35 @@ public class EvidenceSnapshot {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(name = "snapshot_id", nullable = false, unique = true, length = 36)
+    private String snapshotId;
+
     @Column(name = "ident", nullable = false, length = 50)
     private String ident;
 
-    @Column(name = "fa_flight_id", nullable = false, unique = true, length = 100)
+    @Column(name = "fa_flight_id", nullable = false, length = 100)
     private String faFlightId;
+
+    @Column(name = "sequence_no", nullable = false)
+    private Long sequenceNo;
+
+    @Column(name = "previous_evidence_hash", nullable = false, length = 64)
+    private String previousEvidenceHash;
 
     @Column(name = "evidence_hash", nullable = false, length = 64)
     private String evidenceHash;
 
     @Column(name = "hash_algorithm", nullable = false, length = 20)
     private String hashAlgorithm;
+
+    @Column(name = "ed25519_signature", nullable = false, length = 256)
+    private String ed25519Signature;
+
+    @Column(name = "signer_key_id", nullable = false, length = 64)
+    private String signerKeyId;
+
+    @Column(name = "public_key_pem", nullable = false, columnDefinition = "TEXT")
+    private String publicKeyPem;
 
     @Column(name = "verification_status", nullable = false, length = 40)
     private String verificationStatus;
@@ -56,19 +78,9 @@ public class EvidenceSnapshot {
     @Column(name = "generated_at", nullable = false, updatable = false)
     private Instant generatedAt;
 
-    @Column(name = "last_updated_at", nullable = false)
-    private Instant lastUpdatedAt;
-
     @PrePersist
     protected void onCreate() {
-        Instant now = Instant.now();
-        if (generatedAt == null) generatedAt = now;
-        if (lastUpdatedAt == null) lastUpdatedAt = now;
+        if (generatedAt == null) generatedAt = Instant.now();
         if (hashAlgorithm == null) hashAlgorithm = "SHA-256";
-    }
-
-    @PreUpdate
-    protected void onUpdate() {
-        lastUpdatedAt = Instant.now();
     }
 }

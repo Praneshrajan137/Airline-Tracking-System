@@ -19,7 +19,7 @@ docker compose ps
 
 ## Opt-In Live Telemetry Mode (`APP_PROFILE=prod`)
 
-Set `APP_PROFILE=prod` alongside `FLIGHTAWARE_API_KEY`, `OPENAI_API_KEY`, and a strong `POSTGRES_PASSWORD` via a secure secret source (never commit `.env`). Note that NOAA METAR (`aviationweather.gov`) and FAA NAS (`nasstatus.faa.gov`) are public federal feeds subject to fair-use rate limits (`User-Agent` configured in `application.yml`). Verify FlightAware/OpenAI licensing, spending caps, TLS termination, trusted proxy headers, and secret storage before any non-local exposure.
+Set `APP_PROFILE=prod` alongside `FLIGHTAWARE_API_KEY`, `OPENAI_API_KEY`, and a strong `POSTGRES_PASSWORD` via a secure secret source (never commit `.env`). Note that NOAA METAR (`aviationweather.gov`) and FAA NAS (`nasstatus.faa.gov`) are public federal feeds subject to fair-use rate limits (`User-Agent` configured in `application.yml`). For persistent archival and receipt verification across restarts in `prod`, keep `TELEMETRY_ARCHIVE_ENABLED=true` (`TELEMETRY_ARCHIVE_INTERVAL_MS=300000`) and configure a persistent PKCS#8 Ed25519 private key via `EVIDENCE_SIGNING_PRIVATE_KEY_B64`. Verify FlightAware/OpenAI licensing, spending caps, TLS termination, trusted proxy headers, and secret storage before any non-local exposure.
 
 ## Stop
 

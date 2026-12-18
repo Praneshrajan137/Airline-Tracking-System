@@ -42,4 +42,12 @@ public class NasDelayProgram implements Serializable {
 
     @JsonProperty("checked_at")
     private Instant checkedAt;
+
+    /** True for scheduled commercial disruptions; false for standing GA/military/VTOL/diversion NOTAMs. */
+    @JsonProperty("commercial_impact")
+    private Boolean commercialImpact;
+
+    /** COMMERCIAL_GROUND_STOP, COMMERCIAL_GROUND_DELAY, COMMERCIAL_CLOSURE, COMMERCIAL_ARR_DEP_DELAY, or NON_COMMERCIAL_NOTAM. */
+    @JsonProperty("classification")
+    private String classification;
 }

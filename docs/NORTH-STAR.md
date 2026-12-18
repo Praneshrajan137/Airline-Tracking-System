@@ -1,4 +1,4 @@
-# FlightTruth — North Star & Living Judgment Ledger
+# FlightTruth v2 — North Star & Living Judgment Ledger
 
 *(Maintained under Section 6: "Leave it wiser" — keep this file where the next engineer, founder, or hiring committee looks first.)*
 
@@ -6,53 +6,40 @@
 
 ## 1. One-Page North Star
 
-- **Purpose (Why it exists):** When a flight is delayed, diverted, or canceled, travelers and travel operators hit an information asymmetry: airlines cite vague operational or weather excuses, lock-screen trackers merely mirror airline ETA feeds, and commodity AI chatbots invent plausible reasons or false compensation promises. FlightTruth exists to turn live, public aviation telemetry into **verifiable, tamper-evident disruption provenance** (`SHA-256` evidence receipts) paired with a **fail-closed AI claim verifier**.
-- **Mission (What it does, and for whom):** For disrupted travelers (and downstream travel-ops / claim-verification teams), FlightTruth cross-checks flight status against free US federal aviation telemetry (**NOAA AviationWeather METAR** surface weather and **FAA NAS Status** Ground Stops / Ground Delay Programs), evaluates deterministic EU261/UK261 & US DOT informational eligibility signals (emitting `INCONCLUSIVE_COVERAGE` whenever telemetry falls outside US airspace), stores a canonical `SHA-256` evidence snapshot in PostgreSQL, and constrains every LLM summary claim to explicit evidence IDs—rejecting hallucinated airports, fabricated payouts, contradicted weather causes, or untrusted-telemetry prompt injections.
-- **Vision (What changes if it succeeds):** A traveler staring at a departure board—or a claim analyst auditing disrupted PNRs—no longer relies on memory or plausible-sounding chatbot prose. They download a timestamped, canonically hashed, open-telemetry provenance artifact showing honestly what is established, what is contradicted by clear local skies and absent FAA ground programs, and what cannot be established from current feeds.
-- **Values it will not trade away:**
-  1. **Honesty over coverage theater:** Non-US/partial telemetry emits `INCONCLUSIVE_COVERAGE`; never fabricate certainty beyond sensor coverage.
-  2. **Fail-closed safety:** If LLM grounding fails any deterministic invariant, `ClaimGrounderVerifier` increments `llm_grounding_rejections`, rejects the completion, and falls back deterministically—preventing ungrounded legal guarantees or hallucinated airports from reaching users.
-  3. **Edge resilience over fake precision:** Client rate limiting fails closed (`503`) if Redis fails, stale-cache fallback (`CACHE_STALE_FALLBACK`) is explicitly labeled as stale rather than live, and demo fixtures always announce themselves.
-  4. **Zero unearned claims:** Target SLOs, unit tests, mocked E2E gates, and live third-party provider runs are strictly separated.
+- **Purpose (Why it exists):** End the asymmetry where airlines cite vague weather or ATC excuses while transient federal airspace records expire (`30 days` for NOAA METAR; `0 days` archive for FAA NAS Status) and commodity AI chatbots hallucinate causes or false payouts.
+- **Mission (What it does, and for whom):** For disrupted travelers (and downstream ClaimTech / travel-ops teams), FlightTruth continuously archives ephemeral US FAA NAS disruptions, aligns NOAA METARs to the **exact flight departure/arrival window**, filters non-commercial GA/VTOL NOTAMs across an 8,818-airport catalog, audits pasted airline delay notices with strict `json_schema` + deterministic `ClaimGrounderVerifier` v2, and exports **append-only `Ed25519`-signed proof packets** plus US DOT rebooking-forfeiture alerts.
+- **Vision (What changes if it succeeds):** A traveler at the gate avoids accidentally forfeiting a cash refund by clicking rebook, leaves with a verifiable signed proof packet instead of screenshots, and ClaimTech analysts corroborate extraordinary-circumstances assertions on archived ground truth at `$0` marginal telemetry cost.
+- **Values It Will Not Trade Away:**
+  1. **Temporal & physical honesty over false certainty:** Never apply afternoon sunshine to a morning delay (`CURRENT_ONLY_CAVEAT`); never label standing LAX/HNL GA/VTOL NOTAMs as commercial airport closures; emit `INCONCLUSIVE_COVERAGE` outside sensor coverage.
+  2. **Fail-closed safety:** Reject unstructured LLM prose, fabricated airports (ICAO & IATA), fabricated weather/delay metrics, legal entitlement overclaims, and prompt injections (`llm_grounding_rejections`).
+  3. **Cryptographic verifiability:** Append-only hash-chained `Ed25519`-signed snapshots verifiable independently via `POST /api/v1/provenance/verify` and browser WebCrypto.
+  4. **Zero unearned claims:** Strictly separate unit/WireMock tests, 50-scenario corpus benchmarks, mocked Playwright E2E, live NOAA/FAA parsing, and Compose CI gates.
 
 ---
 
-## 2. Why This Destination Serves All Three Aims (and Beats Platform Commoditization)
+## 2. Six-Judge Challenge & Falsifiers
 
-- **Why OpenAI / Anthropic / OS Lock Screen Updates Cannot Simply Replace This:** Apple iOS 26 Wallet Live Activities and Android 16 Live Updates commoditize gate changes and ETA countdowns. Generic LLM wrappers summarize single-feed airline text and routinely hallucinate weather excuses or compensation entitlements. What endures as frontier models improve is the **unsexy depth**: canonical multi-source telemetry fusion, cryptographic timestamped snapshots collected *at disruption time* (before transient METAR/NAS context expires), explicit jurisdictional indeterminacy rules, and deterministic verification invariants wrapped around the model.
-- **Aim A — Frontier AI / Staff Backend Signal:** Replaces tutorial microservices (redundant Eureka + separate Gateway JVM + dead auth scaffolding + copied DTOs) with a **two-service event architecture + `shared-contracts` library**, bounded `AviationWeatherClient` + `FaaNasStatusClient`, canonical key-sorted JSON `SHA-256` hashing, `DisruptionRuleEngine`, SSE streaming, and a **15-scenario adversarial grounding & prompt-injection eval harness** (`AdversarialGroundingEvalTest`: 1 valid grounded brief + 14 adversarial/wiremock trap assertions).
-- **Aim B — Venture Wedge:** Starts with open US government telemetry (`$0` incremental weather/NAS feed cost) alongside optional flight position APIs, targets the wedge where consumers and boutique corporate TMCs/claimtech firms face `$900–$1,000/mo` B2B tracking APIs + manual METAR/FAA cross-checking, and establishes a provenance layer for parametric delay insurance and automated EU261/DOT dispute workflows.
-- **Aim C — Human Impact:** Targeted directly at chronic disruption friction (~76.3–76.4% US DOT on-time performance, ~22.3% delayed 15+ min across ~188M boardings and ~243M lost terminal hours) and `€514` average disruption loss / `68%+` high stress reported in public AirHelp research—without harming travelers via false legal promises.
-
----
-
-## 3. Six-Judge Challenge & Falsifiers
-
-| Judge | Toughest Objection | Current Defense & What Would Prove Us Wrong (Falsifier) |
+| Judge | Toughest Objection | Current Defense & Falsifier |
 | :--- | :--- | :--- |
-| **Frontier Hiring Committee** | "Just another Spring Boot + OpenAI toy?" | Live multi-source ingestion + fail-closed verifier + adversarial prompt-injection eval + repaired Compose/Kafka DLT topology + honest telemetry limits. **Falsifier:** Any Staff reviewer finds hidden mocks passed off as live results or unverified LLM outputs bypassing `ClaimGrounderVerifier`. |
-| **Disrupted Traveler** | "Flighty/Google already gives me push alerts—why open another site at midnight in Terminal B?" | Travelers don't need another ETA push—they lack contemporaneous proof of clear skies / no FAA ground programs when an airline blames weather. **Falsifier:** Interviews show <2 of 10 recently disrupted travelers ever tried or cared to dispute/claim/understand airline blame after the flight landed. |
-| **Venture Investor / Acquirer** | "What's the business model if FlightAware AeroAPI charges $100–$1,000/mo commercial and travel margins are thin?" | Provenance-as-a-service for B2B claimtech / TMCs / parametric insurers whose analysts already cross-check METAR + ATC delays, where `$0` federal feeds cover the corroboration layer. **Falsifier:** 0 of 5 B2B travel-ops / claimtech operators confirm manual weather/ATC corroboration costs meaningful analyst time or care about signed provenance receipts. |
-| **Rival (Flighty / AirHelp)** | "Flighty already monitors FAA delays; AirHelp already files claims." | Flighty is a `$59.99/yr` iOS consumer app without open tamper-evident `SHA-256` evidence bundles; AirHelp works post-hoc on contingency rather than emitting verifiable receipts at disruption time. **Falsifier:** AirHelp opens an instant free verification API or Flighty ships cryptographic METAR/NAS dispute exports. |
-| **Who Could Be Harmed** | "User relies on an EU261 signal, spends money/time on a doomed claim, or mistakes AI text for legal counsel." | Every UI panel and `RuleEvaluation` labels signals informational-only, non-EU origins without EU/UK coverage boundaries emit conservative signals, partial US coverage emits `INCONCLUSIVE_COVERAGE`, and `ClaimGrounderVerifier` blocks `"guaranteed payout"` phrasing. **Falsifier:** Any tested output implies binding legal entitlement. |
-| **Pranesh in 5 Years** | "Did this deepen your taste in verifiable AI systems, or trap you maintaining airline scraping?" | Focusing on provenance, determinism, and bounded AI verification builds durable systems craftsmanship across *any* high-stakes domain (finance, healthcare, ops). **Falsifier:** Spending months chasing FlightAware licensing quirks instead of shipping verifiable provenance benchmarks or user discovery. |
+| **Frontier Hiring Committee** | "Just an LLM paraphrasing 4 JSON fields behind regexes?" | LLM repurposed to unstructured airline-excuse & policy auditing (`json_schema` strict), guarded by global `AirportCatalog` closure, numeric/temporal checks, `Ed25519` hash-chaining, and a 50-scenario benchmark (`0%` false rejections, `0%` trap escape). **Falsifier:** Any verified bypass of numeric/airport/injection traps or live-model eval failure. |
+| **Disrupted Traveler** | "Why open a web app at the gate?" | Prevents forfeiting DOT cash refunds before clicking rebook, works `$0` via Direct Excuse Audit without FlightAware keys, and outputs a printable `.md` Dispute & Trip-Delay Insurance Packet. **Falsifier:** `<2/10` interviewed travelers had or cared to check/dispute a delay excuse. |
+| **Venture Investor / Acquirer** | "AeroAPI Premium costs `$1,000/mo` for B2B resale." | Direct Open-Telemetry Audit (`POST /api/v1/audit/direct`) + scheduled FAA NAS archival builds proprietary historical data on `$0` federal feeds without redistributing AeroAPI. **Falsifier:** `0/5` ClaimTech/TMC operators care about archived weather/ATC provenance. |
+| **Rival (Flighty / AirHelp)** | "Flighty tracks inbound planes; AirHelp files EU261." | Flighty targets pre-departure awareness without signed dispute archives; AirHelp charges contingency post-hoc without protecting DOT gate decisions or US card trip-delay claims. **Falsifier:** AirHelp/Flighty ships free open `Ed25519` dispute packets. |
+| **Who Could Be Harmed** | "False clear-weather signal or bad legal advice harms claims." | Temporal alignment blocks clear-after-storm errors; GA/VTOL NOTAM filter stops false closures; explicit DOT rebooking warning + non-legal disclaimer. **Falsifier:** Any verified output promises guaranteed payouts or suppresses true storm overlap. |
+| **Pranesh in 5 Years** | "Did this deepen craft or trap you in airline scraping?" | Archival provenance, cryptographic integrity, and verifiable AI evals transfer directly to high-stakes systems & frontier AI engineering. **Falsifier:** Endless CRUD/scraping maintenance without live users or eval rigor. |
 
 ---
 
-## 4. Behavioral Validation Kit (Questions Only You Can Ask Real People)
-
-*Never ask opinion/hypothetical questions ("Would you use this?" / "How much would you pay?"). Ask strictly about concrete **past behavior**:*
+## 3. Behavioral Validation Kit (Questions Only You Can Ask Real People)
 
 ### Track 1 — Disrupted Travelers (Target: 8–10 people delayed >=2h or canceled in last 6 months)
-1. *"Walk me through the exact 24 hours after your last >=2-hour flight delay or cancellation—what apps did you open, and what did the airline tell you caused it?"*
-2. *"Did you screenshot or save anything at the gate (board photo, weather, app screen)? If yes, show me where it sits now and what you actually did with it."*
-3. *"Have you ever filed for an EU261/UK261 payout, DOT refund, or credit-card trip delay claim? Where did that process stall, get rejected, or require paperwork you no longer had?"*
-4. *"How much time or money did that disruption cost you out of pocket, and what did you try first to recover it?"*
+1. *"Walk me through the exact 24 hours after your last >=2-hour flight delay or cancellation—did you accept rebooking or a voucher at the gate, and what did the airline tell you caused it?"*
+2. *"Did you save any proof at the airport (board photo, email, SMS, weather)? Where is it now, and what happened when you tried using it?"*
+3. *"Have you ever filed for an EU261 payout, US DOT cash refund, or credit-card trip-delay insurance (Chase/Amex)? Where did it stall or get denied for lack of an airline delay-reason statement?"*
 
-**Stop / Pivot Trigger:** If >=7 of 10 took zero action even on delays >3h and had zero interest in knowing whether airline weather blame matched FAA/METAR records, pivot away from standalone D2C consumer UI directly to B2B claimtech/TMC workflows (`Track 2`).
+**Stop / Pivot Trigger:** If `>=7/10` took zero action even on delays >3h and never needed cause corroboration or card-insurance proof, drop standalone consumer UX and double down on B2B ClaimTech/TMC batch API (`Track 2`).
 
-### Track 2 — B2B Travel Ops / ClaimTech / Parametric Insurers (Target: 5 operators/engineers)
-1. *"Show me the last disputed flight delay claim your team reviewed—which data sources did an analyst or pipeline open to verify whether airport weather or ATC ground delays actually existed at departure time?"*
-2. *"How many minutes or API dollars per claim does corroborating extraordinary-circumstances vs. airline fault cost today?"*
-3. *"When airlines reject a batch of claims citing air traffic control or weather, how do you currently challenge or audit that assertion after transient METAR/NAS windows age out?"*
-4. *"Show me a case where an automated LLM/triage tool hallucinated an airport, delay cause, or eligibility tier in production—what broke and what guardrails do you rely on now?"*
+### Track 2 — B2B ClaimTech / Parametric Insurers / TMCs (Target: 5 operators/engineers)
+1. *"Show me the last disputed airline delay claim your team reviewed—which weather and ATC sources did you pull to challenge 'extraordinary circumstances'?"*
+2. *"When an airline denies a batch citing ATC ground delays weeks after the flight, how do you reconstruct FAA NAS status after live feeds clear?"*
+3. *"What broke the last time an automated LLM/triage system fabricated an airport, weather metric, or legal guarantee?"*

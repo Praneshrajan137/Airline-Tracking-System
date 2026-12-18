@@ -1,6 +1,7 @@
 package com.airlinetracker.flightdata.controller;
 
 import com.airlinetracker.contracts.FlightData;
+import com.airlinetracker.contracts.SummaryRetryRequest;
 import com.airlinetracker.flightdata.exception.FlightNotFoundException;
 import com.airlinetracker.flightdata.exception.RateLimitExceededException;
 import com.airlinetracker.flightdata.exception.RateLimitUnavailableException;
@@ -47,16 +48,22 @@ public class FlightController {
                 .orElseThrow(() -> new FlightNotFoundException(faFlightId));
     }
 
-    /** Re-publish the selected instance if its asynchronous summary did not arrive. */
+    /** Re-publish the selected instance if its asynchronous summary did not arrive, optionally with an airline excuse. */
     @PostMapping("/{ident}/instance/{faFlightId}/summary/retry")
     public ResponseEntity<Map<String, String>> retrySummary(
             @PathVariable @NotBlank @Pattern(regexp = FLIGHT_IDENT_PATTERN) String ident,
-            @PathVariable @NotBlank String faFlightId) {
+            @PathVariable @NotBlank String faFlightId,
+            @RequestBody(required = false) SummaryRetryRequest body) {
         FlightData selected = flightDataService.getFlightsByIdent(ident.toUpperCase()).stream()
                 .filter(flight -> faFlightId.equals(flight.getFaFlightId()))
                 .findFirst()
                 .orElseThrow(() -> new FlightNotFoundException(faFlightId));
-        flightDataService.requestSummary(selected);
+        String notice = body != null ? body.getAirlineNotice() : null;
+        if (notice != null && !notice.isBlank()) {
+            flightDataService.requestSummary(selected, notice);
+        } else {
+            flightDataService.requestSummary(selected);
+        }
         return ResponseEntity.accepted().body(Map.of(
                 "status", "queued", "fa_flight_id", selected.getFaFlightId()));
     }

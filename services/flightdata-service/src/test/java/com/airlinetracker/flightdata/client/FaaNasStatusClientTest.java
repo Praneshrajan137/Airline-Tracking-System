@@ -29,7 +29,7 @@ class FaaNasStatusClientTest {
     }
 
     @Test
-    void parsesGroundDelayAndGroundStopProgramsFromXml() {
+    void parsesGroundDelayGroundStopVariantsAndCachesSnapshot() {
         stubFor(get(urlEqualTo("/airport-status-information")).willReturn(okXml("""
                 <AIRPORT_STATUS_INFORMATION>
                   <Update_Time>Fri Dec 18 00:06:34 2026 GMT</Update_Time>
@@ -47,25 +47,70 @@ class FaaNasStatusClientTest {
                   <Delay_type>
                     <Name>Ground Stop Programs</Name>
                     <Ground_Stop_List>
-                      <Program>
-                        <ARPT>ORD</ARPT>
-                        <Reason>thunderstorms</Reason>
-                        <End_Time>7:45 pm CST</End_Time>
-                      </Program>
+                      <Ground_Stop>
+                        <ARPT>OGG</ARPT>
+                        <Reason>runway congestion</Reason>
+                        <End>10:15 am HST</End>
+                      </Ground_Stop>
                     </Ground_Stop_List>
                   </Delay_type>
                 </AIRPORT_STATUS_INFORMATION>
                 """)));
 
-        var result = client.checkAirports("UAL123", "KORD", "KSFO");
+        var result = client.checkAirports("HAL123", "PHOG", "KSFO");
 
         assertThat(result.coverageStatus()).isEqualTo("US_FAA_COVERED");
         assertThat(result.matchingPrograms()).hasSize(2);
         assertThat(result.matchingPrograms().get(0).getAirportCode()).isEqualTo("SFO");
-        assertThat(result.matchingPrograms().get(0).getAvgDelayMinutes()).isEqualTo(39);
-        assertThat(result.matchingPrograms().get(0).getMaxDelayMinutes()).isEqualTo(100);
-        assertThat(result.matchingPrograms().get(1).getAirportCode()).isEqualTo("ORD");
+        assertThat(result.matchingPrograms().get(0).getCommercialImpact()).isTrue();
+        assertThat(result.matchingPrograms().get(1).getAirportCode()).isEqualTo("OGG");
         assertThat(result.matchingPrograms().get(1).getProgramType()).isEqualTo("GROUND_STOP");
+        assertThat(result.matchingPrograms().get(1).getEffectiveWindow()).isEqualTo("10:15 am HST");
+
+        // Verify 5-minute TTL cache prevents repeated network calls
+        client.checkAirports("HAL123", "PHOG", "KSFO");
+        verify(1, getRequestedFor(urlEqualTo("/airport-status-information")));
+    }
+
+    @Test
+    void classifiesStandingGaAndVtolNotamsAsNonCommercial() {
+        stubFor(get(urlEqualTo("/airport-status-information")).willReturn(okXml("""
+                <AIRPORT_STATUS_INFORMATION>
+                  <Delay_type>
+                    <Name>Airport Closures</Name>
+                    <Airport_Closure_List>
+                      <Airport>
+                        <ARPT>LAX</ARPT>
+                        <Reason>!LAX 05/277 LAX AD AP CLSD TO NON SKED TRANSIENT GA ACFT EXC 24HR PPR</Reason>
+                        <Start>May 27 at 18:26 UTC.</Start>
+                        <Reopen>May 28 at 16:00 UTC.</Reopen>
+                      </Airport>
+                      <Airport>
+                        <ARPT>HNL</ARPT>
+                        <Reason>!HNL 11/427 HNL AD AP CLSD TO V-22 VTOL</Reason>
+                        <Start>Nov 26 at 12:48 UTC.</Start>
+                        <Reopen>Dec 29 at 18:00 UTC.</Reopen>
+                      </Airport>
+                      <Airport>
+                        <ARPT>PNS</ARPT>
+                        <Reason>!PNS 12/035 PNS AD AP CLSD EXC HEL OPS</Reason>
+                        <Start>Dec 18 at 06:00 UTC.</Start>
+                        <Reopen>Dec 18 at 11:00 UTC.</Reopen>
+                      </Airport>
+                    </Airport_Closure_List>
+                  </Delay_type>
+                </AIRPORT_STATUS_INFORMATION>
+                """)));
+
+        var laxHnl = client.checkAirports("DAL777", "KLAX", "PHNL");
+        assertThat(laxHnl.matchingPrograms()).hasSize(2);
+        assertThat(laxHnl.matchingPrograms()).allMatch(p -> Boolean.FALSE.equals(p.getCommercialImpact()));
+        assertThat(laxHnl.matchingPrograms()).allMatch(p -> "NON_COMMERCIAL_NOTAM".equals(p.getClassification()));
+
+        var pns = client.checkAirports("DAL10", "KPNS", "KATL");
+        assertThat(pns.matchingPrograms()).hasSize(1);
+        assertThat(pns.matchingPrograms().get(0).getCommercialImpact()).isTrue();
+        assertThat(pns.matchingPrograms().get(0).getClassification()).isEqualTo("COMMERCIAL_CLOSURE");
     }
 
     @Test

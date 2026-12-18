@@ -28,6 +28,9 @@ final class DemoTelemetryFixtures {
                     .observedAt(observedAt)
                     .source("Demo fixture (NOAA METAR format)")
                     .coverageStatus("DEMO_FIXTURE")
+                    .windowAligned(true)
+                    .selectionReason("DEMO_FIXTURE")
+                    .windowObservationCount(1)
                     .build();
         }
         return WeatherObservation.builder()
@@ -40,6 +43,9 @@ final class DemoTelemetryFixtures {
                 .observedAt(observedAt)
                 .source("Demo fixture (NOAA METAR format)")
                 .coverageStatus("DEMO_FIXTURE")
+                .windowAligned(true)
+                .selectionReason("DEMO_FIXTURE")
+                .windowObservationCount(1)
                 .build();
     }
 
@@ -58,6 +64,8 @@ final class DemoTelemetryFixtures {
                             .maxDelayMinutes(95)
                             .source("Demo fixture (FAA NAS format)")
                             .checkedAt(Instant.now())
+                            .commercialImpact(true)
+                            .classification("COMMERCIAL_GROUND_DELAY")
                             .build()),
                     "DEMO_FIXTURE");
         }

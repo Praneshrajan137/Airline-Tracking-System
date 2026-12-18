@@ -237,4 +237,39 @@ class SummaryControllerTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("Evidence not ready"));
     }
+
+    @Test
+    @DisplayName("afterSeq holds back stale sequence 1 summary until sequence 2 arrives")
+    void testGetSummary_AfterSeqWaitsForNewSequence() throws Exception {
+        FlightSummary summary = FlightSummary.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-20261218-1")
+                .summaryText("Initial summary seq 1.")
+                .generatedAt(Instant.parse("2026-12-18T10:00:00Z"))
+                .build();
+        EvidenceReceipt seq1 = EvidenceReceipt.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-20261218-1")
+                .sequenceNo(1L)
+                .evidenceHash("a".repeat(64))
+                .build();
+        when(summaryService.getFlightSummaryByFaFlightId("DAL777-20261218-1")).thenReturn(Optional.of(summary));
+        when(summaryService.getEvidenceReceiptByFaFlightId("DAL777-20261218-1")).thenReturn(Optional.of(seq1));
+
+        mockMvc.perform(get("/api/v1/flight/DAL777/summary/DAL777-20261218-1").param("afterSeq", "1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("Summary not ready"));
+
+        EvidenceReceipt seq2 = EvidenceReceipt.builder()
+                .ident("DAL777")
+                .faFlightId("DAL777-20261218-1")
+                .sequenceNo(2L)
+                .evidenceHash("b".repeat(64))
+                .build();
+        when(summaryService.getEvidenceReceiptByFaFlightId("DAL777-20261218-1")).thenReturn(Optional.of(seq2));
+
+        mockMvc.perform(get("/api/v1/flight/DAL777/summary/DAL777-20261218-1").param("afterSeq", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.evidence_hash").value("b".repeat(64)));
+    }
 }

@@ -149,4 +149,15 @@ class SummaryEdgeProxyControllerTest {
                 .andExpect(jsonPath("$.status").value(503))
                 .andExpect(jsonPath("$.error").value("Summary service unavailable"));
     }
+
+    @Test
+    void forwardsAfterSeqQueryParamForExcuseAuditUpdates() throws Exception {
+        wireMock.stubFor(WireMock.get(urlPathEqualTo("/api/v1/flight/DAL777/summary/DAL777-2026"))
+                .withQueryParam("afterSeq", WireMock.equalTo("1"))
+                .willReturn(okJson("{\"ident\":\"DAL777\",\"fa_flight_id\":\"DAL777-2026\",\"summary\":\"Updated seq 2.\"}")));
+
+        mockMvc.perform(get("/api/v1/flight/DAL777/summary/DAL777-2026").param("afterSeq", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary").value("Updated seq 2."));
+    }
 }

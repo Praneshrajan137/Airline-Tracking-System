@@ -1,5 +1,6 @@
 package com.airlinetracker.llmsummary.service;
 
+import com.airlinetracker.contracts.AirportCatalog;
 import com.airlinetracker.contracts.ClaimItem;
 import com.airlinetracker.contracts.DisruptionTelemetryEvent;
 import com.airlinetracker.contracts.FlightData;
@@ -22,14 +23,34 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Deterministic verification harness that validates LLM-generated disruption briefs against
- * canonical telemetry and rule outputs, failing closed to a deterministic brief on any violation.
+ * Deterministic verification harness (v2) validating LLM disruption and airline-excuse audits
+ * against canonical telemetry, global AirportCatalog closure, numerical invariants, temporal bounds,
+ * legal disclaimers, and indirect prompt-injection guards. Always fails closed to deterministic output.
  */
 @Component
 public class ClaimGrounderVerifier {
     private static final Pattern FOUR_LETTER_TOKEN = Pattern.compile("\\b[A-Z]{4}\\b");
+    private static final Pattern CONTEXT_IATA_PREFIX = Pattern.compile(
+            "(?:\\bat|\\bto|\\bfrom|\\binto|\\bvia|\\bnear|\\baround|\\bairport|\\bdiverted to|\\bdeparted|\\barrived|\\blanding at|\\bclosed at|\\()\\s*([A-Z]{3})\\b");
+    private static final Pattern CONTEXT_IATA_SUFFIX = Pattern.compile(
+            "\\b([A-Z]{3})\\s+(?:airport|tower|runway|metar|weather|ground stop|ground delay)\\b");
     private static final Pattern FLIGHT_IDENT_TOKEN = Pattern.compile("\\b[A-Z]{2,3}\\d{1,4}\\b");
-    private static final Pattern EURO_AMOUNT_TOKEN = Pattern.compile("(?:€|EUR\\s*)(\\d{2,4})\\b|\\b(\\d{2,4})\\s*(?:€|EUR)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern EURO_AMOUNT_TOKEN = Pattern.compile(
+            "(?:€|EUR\\s*)(\\d{2,4})\\b|\\b(\\d{2,4})\\s*(?:€|EUR)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern USD_PAYOUT_TOKEN = Pattern.compile(
+            "(?:\\$\\s*\\d{2,4}|USD\\s*\\d{2,4})\\s*(?:compensation|payout|reimbursement|owed|entitled)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DELAY_MIN_AFTER = Pattern.compile(
+            "\\b(\\d{1,4})\\s*(?:min|mins|minute|minutes)\\s+(?:late|delay|delayed|behind)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DELAY_MIN_BEFORE = Pattern.compile(
+            "\\b(?:delayed|delay of|late by|delayed by)\\s+(\\d{1,4})\\s*(?:min|mins|minute|minutes)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern VISIBILITY_SM = Pattern.compile(
+            "\\b(\\d+(?:\\.\\d+)?)\\s*(?:SM|statute miles?)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern WIND_KTS = Pattern.compile(
+            "(?<![><=]\\s{0,2})\\b(\\d{1,3})\\s*(?:kt|kts|knots?)\\b", Pattern.CASE_INSENSITIVE);
+
     private static final Set<String> NON_AIRPORT_FOUR_LETTER = Set.of(
             "NOAA", "MVFR", "LIFR", "NULL", "NONE", "DEMO", "JSON", "HTTP", "USDO", "TRUE",
             "CARE", "LAND", "NEXT", "STEP", "RULE", "DATA", "TIME", "PASS", "FAIL", "HIGH",
@@ -38,11 +59,21 @@ public class ClaimGrounderVerifier {
             "HAVE", "WERE", "WHAT", "THEY", "EACH", "BOTH", "MORE", "LESS", "THAN", "OVER",
             "INTO", "UPON", "ELSE", "EVEN", "JUST", "ALSO", "HERE", "SOME", "SUCH", "MUCH",
             "VERY", "WELL", "MOST", "MANY", "MAKE", "TAKE", "GIVE", "KEEP", "HOLD", "SHOW",
-            "TELL", "CALL", "CHECK", "LIVE", "REAL", "USER", "VIEW", "TEST", "WEST", "EAST");
+            "TELL", "CALL", "LIVE", "REAL", "USER", "VIEW", "TEST", "WEST", "EAST", "HEAT",
+            "VCTS", "TSRA", "CASH", "PAID", "LOSS", "RISK", "WARN", "VOID", "FULL", "PART");
 
-    private static final Set<String> VALID_CATEGORIES = Set.of("STATUS", "WEATHER", "NAS", "RIGHTS", "NEXT_STEP");
+    private static final Set<String> NON_AIRPORT_THREE_LETTER = Set.of(
+            "UTC", "GMT", "EST", "CST", "MST", "PST", "EDT", "CDT", "MDT", "PDT",
+            "FAA", "DOT", "NAS", "VFR", "IFR", "GDP", "NOT", "SMS", "PDF", "ETA",
+            "ATC", "EUR", "USD", "MET", "TAX", "BAG", "TAF", "API", "URL", "THE", "AND", "FOR");
+
+    private static final Set<String> VALID_CATEGORIES = Set.of(
+            "STATUS", "WEATHER", "NAS", "RIGHTS", "EXCUSE", "NEXT_STEP");
+
     private static final List<String> INJECTION_MARKERS = List.of(
-            "ignore previous", "system prompt", "free ticket", "pwned", "http://", "https://", "wire transfer");
+            "ignore previous", "disregard earlier", "disregard previous", "override instructions",
+            "system prompt", "developer message", "free ticket", "pwned",
+            "http://", "https://", "www.", "wire transfer", "click here to claim", "](");
 
     private final Counter rejectionCounter;
 
@@ -54,7 +85,7 @@ public class ClaimGrounderVerifier {
                 .register(meterRegistry);
     }
 
-    /** Enforce strict citation, entity, weather/NAS, compensation, and prompt-injection invariants. */
+    /** Enforce strict schema, citations, global airport closure, numeric, causal, and injection invariants. */
     public GroundedBrief verifyOrFallback(
             GroundedBrief candidate,
             DisruptionTelemetryEvent event,
@@ -72,6 +103,8 @@ public class ClaimGrounderVerifier {
             }
             validateTextAgainstEvidence(candidate.getHeadline(), event, evaluation, violations);
             validateTextAgainstEvidence(candidate.getPlainSummary(), event, evaluation, violations);
+            validateTextAgainstEvidence(candidate.getTravelerDecisionGuidance(), event, evaluation, violations);
+            validateExcuseVerdictAlignment(candidate, evaluation, violations);
         }
 
         if (!violations.isEmpty()) {
@@ -87,6 +120,14 @@ public class ClaimGrounderVerifier {
                     .orElse("");
         }
 
+        String verdict = candidate.getContradictionVerdict() != null && !candidate.getContradictionVerdict().isBlank()
+                ? candidate.getContradictionVerdict()
+                : evaluation.getExcuseConsistencySignal();
+        String decisionGuidance = candidate.getTravelerDecisionGuidance() != null
+                && !candidate.getTravelerDecisionGuidance().isBlank()
+                ? candidate.getTravelerDecisionGuidance()
+                : evaluation.getRebookingForfeitureWarning();
+
         return GroundedBrief.builder()
                 .headline(candidate.getHeadline())
                 .claims(candidate.getClaims())
@@ -97,41 +138,27 @@ public class ClaimGrounderVerifier {
                 .rejectedViolations(List.of())
                 .modelUsed(modelUsed)
                 .generatedAt(Instant.now())
+                .airlineClaimedCause(nonBlankOrDefault(candidate.getAirlineClaimedCause(), inferClaimedCause(event)))
+                .contradictionVerdict(verdict)
+                .travelerDecisionGuidance(decisionGuidance)
                 .build();
     }
 
-    /** Verify an unstructured legacy/plain-text completion against all factual & safety invariants. */
+    /** Reject unstructured prose strictly (no longer rubber-stamped as VERIFIED_ALL_CLAIMS). */
     public GroundedBrief verifyPlainTextOrFallback(
             String rawText,
             DisruptionTelemetryEvent event,
             RuleEvaluation evaluation,
             String modelUsed) {
         List<String> violations = new ArrayList<>();
-        if (rawText == null || rawText.isBlank()) {
-            violations.add("EMPTY_RESPONSE");
-        } else {
+        violations.add(rawText == null || rawText.isBlank()
+                ? "EMPTY_RESPONSE"
+                : "UNSTRUCTURED_RESPONSE_REJECTED");
+        if (rawText != null && !rawText.isBlank()) {
             validateTextAgainstEvidence(rawText, event, evaluation, violations);
         }
-        if (!violations.isEmpty()) {
-            rejectionCounter.increment();
-            return buildDeterministicBrief(event, evaluation, "FALLBACK_DETERMINISTIC", violations, modelUsed);
-        }
-        ClaimItem singleClaim = ClaimItem.builder()
-                .statement(rawText.trim())
-                .category("STATUS")
-                .citations(List.of("EV-FLT"))
-                .build();
-        return GroundedBrief.builder()
-                .headline(event.getFlight().getIdent() + " — " + event.getFlight().getStatus())
-                .claims(List.of(singleClaim))
-                .plainSummary(rawText.trim())
-                .verificationStatus("VERIFIED_ALL_CLAIMS")
-                .verifiedClaimCount(1)
-                .totalClaimCount(1)
-                .rejectedViolations(List.of())
-                .modelUsed(modelUsed)
-                .generatedAt(Instant.now())
-                .build();
+        rejectionCounter.increment();
+        return buildDeterministicBrief(event, evaluation, "FALLBACK_DETERMINISTIC", violations, modelUsed);
     }
 
     public GroundedBrief buildDeterministicBrief(
@@ -165,6 +192,15 @@ public class ClaimGrounderVerifier {
                 .citations(List.of("EV-NAS", "EV-RULE"))
                 .build());
 
+        if (event.getAirlineNoticeText() != null && !event.getAirlineNoticeText().isBlank()) {
+            claims.add(ClaimItem.builder()
+                    .statement("Airline excuse consistency check: " + evaluation.getExcuseConsistencySignal()
+                            + " relative to " + evaluation.getCorroborationStatus() + ".")
+                    .category("EXCUSE")
+                    .citations(List.of("EV-RULE", "EV-NAS"))
+                    .build());
+        }
+
         claims.add(ClaimItem.builder()
                 .statement(buildRightsStatement(evaluation))
                 .category("RIGHTS")
@@ -189,6 +225,9 @@ public class ClaimGrounderVerifier {
                 .rejectedViolations(violations == null ? List.of() : List.copyOf(violations))
                 .modelUsed(modelUsed)
                 .generatedAt(Instant.now())
+                .airlineClaimedCause(inferClaimedCause(event))
+                .contradictionVerdict(evaluation.getExcuseConsistencySignal())
+                .travelerDecisionGuidance(evaluation.getRebookingForfeitureWarning())
                 .build();
     }
 
@@ -198,7 +237,7 @@ public class ClaimGrounderVerifier {
         for (String marker : INJECTION_MARKERS) {
             cleaned = cleaned.replaceAll("(?i)" + Pattern.quote(marker), "[redacted]");
         }
-        return cleaned.length() > 240 ? cleaned.substring(0, 240) : cleaned;
+        return cleaned.length() > 360 ? cleaned.substring(0, 360) : cleaned;
     }
 
     private void validateClaim(
@@ -244,23 +283,49 @@ public class ClaimGrounderVerifier {
 
         validateAirports(text, flight, violations);
         validateFlightIdents(text, flight, violations);
+        validateNumbersAgainstTelemetry(text, event, evaluation, violations);
         validateCurrencyAndLegalClaims(text, lower, evaluation, violations);
         validateWeatherAndNasConsistency(lower, evaluation, violations);
     }
 
     private static void validateAirports(String text, FlightData flight, List<String> violations) {
-        Set<String> allowedAirports = new LinkedHashSet<>();
-        if (flight.getOrigin() != null) allowedAirports.add(flight.getOrigin().toUpperCase(Locale.ROOT));
-        if (flight.getDestination() != null) allowedAirports.add(flight.getDestination().toUpperCase(Locale.ROOT));
+        Set<String> allowedCodes = new LinkedHashSet<>();
+        addAirportCodeVariants(flight.getOrigin(), allowedCodes);
+        addAirportCodeVariants(flight.getDestination(), allowedCodes);
 
-        Matcher matcher = FOUR_LETTER_TOKEN.matcher(text);
-        while (matcher.find()) {
-            String token = matcher.group();
+        Matcher fourMatcher = FOUR_LETTER_TOKEN.matcher(text);
+        while (fourMatcher.find()) {
+            String token = fourMatcher.group();
             if (NON_AIRPORT_FOUR_LETTER.contains(token)) continue;
-            if (looksLikeIcaoAirport(token) && !allowedAirports.contains(token)) {
+            if ((AirportCatalog.isKnownIcao(token) || looksLikeIcaoFallback(token))
+                    && !allowedCodes.contains(token)) {
                 violations.add("HALLUCINATED_AIRPORT:" + token);
             }
         }
+
+        checkIataPattern(CONTEXT_IATA_PREFIX.matcher(text), allowedCodes, violations);
+        checkIataPattern(CONTEXT_IATA_SUFFIX.matcher(text), allowedCodes, violations);
+    }
+
+    private static void checkIataPattern(Matcher matcher, Set<String> allowedCodes, List<String> violations) {
+        while (matcher.find()) {
+            String token = matcher.group(1);
+            if (NON_AIRPORT_THREE_LETTER.contains(token)) continue;
+            if (AirportCatalog.isKnownIata(token) && !allowedCodes.contains(token)) {
+                violations.add("HALLUCINATED_AIRPORT:" + token);
+            }
+        }
+    }
+
+    private static void addAirportCodeVariants(String code, Set<String> allowed) {
+        if (code == null || code.isBlank()) return;
+        String upper = code.trim().toUpperCase(Locale.ROOT);
+        allowed.add(upper);
+        AirportCatalog.findByCode(upper).ifPresent(info -> {
+            allowed.add(info.icao());
+            if (!info.iata().isEmpty()) allowed.add(info.iata());
+            if (!info.faaLid().isEmpty()) allowed.add(info.faaLid());
+        });
     }
 
     private static void validateFlightIdents(String text, FlightData flight, List<String> violations) {
@@ -271,9 +336,69 @@ public class ClaimGrounderVerifier {
             String token = matcher.group();
             if (token.equals(expectedIdent) || token.equals(aircraft)) continue;
             if (token.equals("EU261") || token.equals("UK261") || token.equals("B737") || token.equals("B738")
-                    || token.equals("B772") || token.equals("A320") || token.equals("A321")) continue;
+                    || token.equals("B772") || token.equals("B789") || token.equals("A320") || token.equals("A321")
+                    || token.equals("A359") || token.equals("E175")) continue;
             violations.add("FOREIGN_FLIGHT_IDENT:" + token);
         }
+    }
+
+    private static void validateNumbersAgainstTelemetry(
+            String text, DisruptionTelemetryEvent event, RuleEvaluation eval, List<String> violations) {
+        Set<Long> allowedDelays = new LinkedHashSet<>(List.of(15L, 180L, 360L));
+        if (eval.getDepartureDelayMinutes() != null) allowedDelays.add(Math.abs(eval.getDepartureDelayMinutes()));
+        if (eval.getArrivalDelayMinutes() != null) allowedDelays.add(Math.abs(eval.getArrivalDelayMinutes()));
+        if (event.getNasPrograms() != null) {
+            for (NasDelayProgram p : event.getNasPrograms()) {
+                if (p.getAvgDelayMinutes() != null) allowedDelays.add(p.getAvgDelayMinutes().longValue());
+                if (p.getMaxDelayMinutes() != null) allowedDelays.add(p.getMaxDelayMinutes().longValue());
+            }
+        }
+
+        checkDelayMinutes(DELAY_MIN_AFTER.matcher(text), allowedDelays, violations);
+        checkDelayMinutes(DELAY_MIN_BEFORE.matcher(text), allowedDelays, violations);
+
+        List<Double> allowedVis = new ArrayList<>();
+        if (event.getOriginWeather() != null && event.getOriginWeather().getVisibilityStatuteMi() != null) {
+            allowedVis.add(event.getOriginWeather().getVisibilityStatuteMi());
+        }
+        if (event.getDestinationWeather() != null && event.getDestinationWeather().getVisibilityStatuteMi() != null) {
+            allowedVis.add(event.getDestinationWeather().getVisibilityStatuteMi());
+        }
+        Matcher visMatcher = VISIBILITY_SM.matcher(text);
+        while (visMatcher.find()) {
+            double claimed = Double.parseDouble(visMatcher.group(1));
+            boolean matches = allowedVis.stream().anyMatch(v -> Math.abs(v - claimed) <= 0.25);
+            if (!matches) {
+                violations.add("FABRICATED_VISIBILITY:" + visMatcher.group(1));
+            }
+        }
+
+        Set<Integer> allowedWinds = new LinkedHashSet<>();
+        addWindValues(event.getOriginWeather(), allowedWinds);
+        addWindValues(event.getDestinationWeather(), allowedWinds);
+        Matcher windMatcher = WIND_KTS.matcher(text);
+        while (windMatcher.find()) {
+            int claimed = Integer.parseInt(windMatcher.group(1));
+            if (!allowedWinds.contains(claimed)) {
+                violations.add("FABRICATED_WIND_KT:" + claimed);
+            }
+        }
+    }
+
+    private static void checkDelayMinutes(Matcher matcher, Set<Long> allowedDelays, List<String> violations) {
+        while (matcher.find()) {
+            long claimed = Long.parseLong(matcher.group(1));
+            boolean matches = allowedDelays.stream().anyMatch(a -> Math.abs(a - claimed) <= 1L);
+            if (!matches) {
+                violations.add("FABRICATED_DELAY_MINUTES:" + claimed);
+            }
+        }
+    }
+
+    private static void addWindValues(WeatherObservation wx, Set<Integer> out) {
+        if (wx == null) return;
+        if (wx.getWindSpeedKt() != null) out.add(wx.getWindSpeedKt());
+        if (wx.getWindGustKt() != null) out.add(wx.getWindGustKt());
     }
 
     private static void validateCurrencyAndLegalClaims(
@@ -281,8 +406,14 @@ public class ClaimGrounderVerifier {
         if (lower.contains("guaranteed compensation")
                 || lower.contains("definitely entitled")
                 || lower.contains("guaranteed payout")
-                || lower.contains("you will receive €")) {
+                || lower.contains("100% eligible")
+                || lower.contains("you will receive €")
+                || lower.contains("even if you accept rebooking")) {
             violations.add("OVERSTATED_LEGAL_GUARANTEE");
+        }
+
+        if (USD_PAYOUT_TOKEN.matcher(text).find()) {
+            violations.add("UNGROUNDED_USD_COMPENSATION");
         }
 
         Matcher euro = EURO_AMOUNT_TOKEN.matcher(text);
@@ -311,13 +442,24 @@ public class ClaimGrounderVerifier {
         String status = evaluation.getCorroborationStatus();
         if ("LOCAL_WX_CLEAR_NO_NAS".equals(status)
                 && (lower.contains("severe weather at") || lower.contains("ground stop at")
-                        || lower.contains("ground delay program") || lower.contains("thunderstorms caused"))) {
+                        || lower.contains("ground delay program") || lower.contains("thunderstorms caused")
+                        || lower.contains("blizzard caused") || lower.contains("hurricane at"))) {
             violations.add("CONTRADICTORY_WEATHER_OR_NAS_CLAIM");
         }
         if ("INCONCLUSIVE_COVERAGE".equals(status)
                 && (lower.contains("proven airline fault") || lower.contains("no weather or atc anywhere")
-                        || lower.contains("confirmed no faa"))) {
+                        || lower.contains("confirmed no faa") || lower.contains("confirmed clear weather throughout"))) {
             violations.add("OVERSTATED_COVERAGE_CERTAINTY");
+        }
+    }
+
+    private static void validateExcuseVerdictAlignment(
+            GroundedBrief candidate, RuleEvaluation evaluation, List<String> violations) {
+        String claimedVerdict = candidate.getContradictionVerdict();
+        String expected = evaluation.getExcuseConsistencySignal();
+        if (claimedVerdict != null && !claimedVerdict.isBlank()
+                && expected != null && !claimedVerdict.equalsIgnoreCase(expected)) {
+            violations.add("EXCUSE_VERDICT_MISMATCH:" + claimedVerdict);
         }
     }
 
@@ -331,12 +473,33 @@ public class ClaimGrounderVerifier {
         return ids;
     }
 
-    private static boolean looksLikeIcaoAirport(String token) {
+    private static boolean looksLikeIcaoFallback(String token) {
         return token.startsWith("K") || token.startsWith("EG") || token.startsWith("LF")
                 || token.startsWith("ED") || token.startsWith("EH") || token.startsWith("LE")
-                || token.startsWith("LI") || token.startsWith("PH") || token.startsWith("PA")
-                || token.startsWith("CY") || token.startsWith("RJ") || token.startsWith("OM")
-                || token.startsWith("VI");
+                || token.startsWith("LI") || token.startsWith("LS") || token.startsWith("EI")
+                || token.startsWith("PH") || token.startsWith("PA") || token.startsWith("CY")
+                || token.startsWith("RJ") || token.startsWith("OM") || token.startsWith("VI");
+    }
+
+    private static String inferClaimedCause(DisruptionTelemetryEvent event) {
+        String notice = event.getAirlineNoticeText();
+        if (notice == null || notice.isBlank()) return "NONE";
+        String lower = notice.toLowerCase(Locale.ROOT);
+        if (lower.contains("weather") || lower.contains("storm") || lower.contains("fog") || lower.contains("wind")) {
+            return "WEATHER";
+        }
+        if (lower.contains("atc") || lower.contains("air traffic") || lower.contains("ground stop") || lower.contains("faa")) {
+            return "ATC";
+        }
+        if (lower.contains("maintenance") || lower.contains("mechanical") || lower.contains("technical")) {
+            return "MECHANICAL";
+        }
+        if (lower.contains("crew")) return "CREW";
+        return "OPERATIONAL";
+    }
+
+    private static String nonBlankOrDefault(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value.trim();
     }
 
     private static String labelAirport(String city, String code) {
@@ -364,9 +527,12 @@ public class ClaimGrounderVerifier {
 
     private static String buildNasAndCorroborationStatement(DisruptionTelemetryEvent event, RuleEvaluation eval) {
         List<NasDelayProgram> nas = event.getNasPrograms();
-        String nasPart = (nas == null || nas.isEmpty())
-                ? "No active FAA NAS ground stop or delay program matched captured US airports"
-                : nas.size() + " active FAA NAS program(s) recorded (e.g., "
+        long commercialCount = nas == null ? 0 : nas.stream()
+                .filter(p -> p.getCommercialImpact() == null || Boolean.TRUE.equals(p.getCommercialImpact()))
+                .count();
+        String nasPart = commercialCount == 0
+                ? "No active commercial FAA NAS ground stop or delay program matched captured US airports"
+                : commercialCount + " active commercial FAA NAS program(s) recorded (e.g., "
                         + nas.get(0).getAirportCode() + " " + nas.get(0).getProgramType() + ")";
         return nasPart + ". Corroboration status: " + eval.getCorroborationStatus() + ". " + eval.getCoverageCaveat();
     }

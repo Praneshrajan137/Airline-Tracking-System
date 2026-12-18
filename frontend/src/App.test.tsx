@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { wallTimeToUtcIso } from './components/DirectAuditPanel';
 import { FlightData } from './types';
 
 const candidates: FlightData[] = [
@@ -200,5 +201,96 @@ describe('guest flight journey', () => {
     expect(screen.getByText(/REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY/)).toBeTruthy();
     expect(screen.getByText('a'.repeat(64))).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Download SHA-256 Receipt (.json)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download Dispute Packet (.md)' })).toBeTruthy();
+  });
+
+  it('audits direct open telemetry and verifies signed receipts via tabs', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/v1/audit/direct' && init?.method === 'POST') {
+        return jsonResponse({
+          ident: 'DAL777',
+          fa_flight_id: 'DAL777-DIRECT-1',
+          evidence_hash: 'c'.repeat(64),
+          hash_algorithm: 'SHA-256',
+          sequence_no: 1,
+          ed25519_signature: 'sig-ed25519-mock',
+          signer_key_id: 'ed25519-test',
+          source_checked_at: '2026-12-18T10:00:00Z',
+          generated_at: '2026-12-18T10:01:00Z',
+          telemetry: {
+            flight: { ...candidates[1], ident: 'DAL777', fa_flight_id: 'DAL777-DIRECT-1', origin: 'KLAX', destination: 'KJFK', data_source: 'Direct Open-Telemetry Audit (NOAA + FAA)' },
+            origin_weather: { airport_code: 'KLAX', flight_category: 'VFR', visibility_statute_mi: 10, wind_dir_degrees: 250, wind_speed_kt: 8, wind_gust_kt: null, ceiling_ft: null, wx_string: null, raw_metar: 'METAR KLAX', observed_at: null, source: 'NOAA', coverage_status: 'METAR_AVAILABLE', window_aligned: true },
+            destination_weather: { airport_code: 'KJFK', flight_category: 'VFR', visibility_statute_mi: 10, wind_dir_degrees: 260, wind_speed_kt: 9, wind_gust_kt: null, ceiling_ft: null, wx_string: null, raw_metar: 'METAR KJFK', observed_at: null, source: 'NOAA', coverage_status: 'METAR_AVAILABLE', window_aligned: true },
+            nas_programs: [],
+            coverage_flags: { faa_nas_coverage: 'US_FAA_COVERED', weather_coverage: 'METAR_AVAILABLE', temporal_alignment: 'FLIGHT_WINDOW_MATCHED', notes: 'Captured' },
+            event_created_at: '2026-12-18T10:00:00Z',
+            airline_notice_text: 'Delayed due to severe NYC weather.',
+          },
+          rule_evaluation: {
+            departure_delay_minutes: 210,
+            arrival_delay_minutes: 210,
+            corroboration_status: 'LOCAL_WX_CLEAR_NO_NAS',
+            eu261_signal: 'NOT_TRIGGERED',
+            us_dot_signal: 'REFUND_RIGHT_IF_CANCELLED_OR_SIGNIFICANT_DELAY',
+            rebooking_forfeiture_warning: 'Decline alternative rebooking to preserve automatic cash refund.',
+            excuse_consistency_signal: 'EXCUSE_UNCORROBORATED_LOCAL_CLEAR',
+            coverage_caveat: 'En-route ATC cannot be ruled out.',
+            jurisdiction_note: 'Informational signal only, not legal advice.',
+            rule_version: 'flighttruth-rules-2.0',
+          },
+          brief: {
+            headline: 'DAL777 Excuse Audit',
+            claims: [{ statement: 'Airline weather excuse is uncorroborated.', category: 'EXCUSE', citations: ['EV-RULE'] }],
+            plain_summary: 'DAL777 delayed 210 min; weather excuse uncorroborated.',
+            verification_status: 'VERIFIED_ALL_CLAIMS',
+            verified_claim_count: 1,
+            total_claim_count: 1,
+            rejected_violations: [],
+            model_used: 'gpt-6-luna',
+            generated_at: '2026-12-18T10:01:00Z',
+          },
+          canonical_payload_json: '{}',
+        });
+      }
+      if (url === '/api/v1/provenance/verify' && init?.method === 'POST') {
+        return jsonResponse({
+          valid: true,
+          sha256_matches: true,
+          signature_valid: true,
+          expected_sha256: 'c'.repeat(64),
+          computed_sha256: 'c'.repeat(64),
+          signer_key_id: 'ed25519-test',
+          sequence_no: 1,
+          previous_evidence_hash: '0'.repeat(64),
+          diagnostic: 'SHA-256 canonical hash and active server Ed25519 signature verified.',
+        });
+      }
+      return jsonResponse({ error: 'Unexpected', message: url }, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: /Direct Excuse Audit/i }));
+    await user.click(screen.getByRole('button', { name: /Audit & Sign Evidence Receipt/i }));
+
+    await screen.findByText(/Airline weather\/ATC claim NOT corroborated/);
+    expect(screen.getByText(/Gate Decision Alert:/)).toBeTruthy();
+    expect(screen.getByText(/sig-ed25519-mock/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /Verify Receipt/i }));
+    const textarea = screen.getByPlaceholderText(/paste exported EvidenceReceipt JSON/i);
+    await user.click(textarea);
+    await user.paste('{"ident":"DAL777","evidence_hash":"ccc","canonical_payload_json":"{}"}');
+    await user.click(screen.getByRole('button', { name: /Verify Cryptographic Integrity/i }));
+
+    await screen.findByText('VALID SIGNED RECEIPT');
+  });
+
+  it('converts airport wall-clock departure times deterministically regardless of host timezone', () => {
+    expect(wallTimeToUtcIso('2026-12-18T14:30', 'America/New_York')).toBe('2026-12-18T19:30:00.000Z');
+    expect(wallTimeToUtcIso('2026-07-15T14:30', 'America/New_York')).toBe('2026-07-15T18:30:00.000Z');
+    expect(wallTimeToUtcIso('2026-12-18T14:30', 'UTC')).toBe('2026-12-18T14:30:00.000Z');
   });
 });
