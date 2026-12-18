@@ -1,0 +1,82 @@
+name: US DOT BTS Ground-Truth Calibration
+
+on:
+  workflow_dispatch:
+    inputs:
+      bts_zip_url:
+        description: 'Direct HTTPS URL to BTS Reporting_Carrier_On_Time_Performance ZIP (or mirror)'
+        required: true
+      iem_stations:
+        description: 'Comma-separated US IATA/FAA station codes for IEM ASOS historical METAR pull'
+        required: false
+        default: 'ATL,LAX,ORD,DFW,DEN,JFK,SFO,SEA,LAS,MCO,EWR,CLT,PHX,IAH,MIA,BOS,MSP,DTW,PHL,LGA'
+      year:
+        description: 'Target year (YYYY)'
+        required: false
+        default: '2026'
+      month:
+        description: 'Target month (1-12)'
+        required: false
+        default: '7'
+      split_date:
+        description: 'Strict temporal train/test split YYYY-MM-DD'
+        required: false
+        default: '2026-07-16'
+
+permissions:
+  contents: read
+
+jobs:
+  calibrate:
+    name: Backtest terminal METAR corroboration vs real BTS delay causes
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run calibration pipeline math tests
+        run: python -m unittest discover -s evals/bts_backtest/tests -p 'test_*.py' -v
+
+      - name: Download BTS On-Time ZIP and IEM ASOS historical METAR CSV
+        env:
+          BTS_URL: ${{ inputs.bts_zip_url }}
+          STATIONS: ${{ inputs.iem_stations }}
+          YEAR: ${{ inputs.year }}
+          MONTH: ${{ inputs.month }}
+        run: |
+          mkdir -p /tmp/bts_work
+          curl -fsSL "$BTS_URL" -o /tmp/bts_work/bts.zip
+          unzip -o /tmp/bts_work/bts.zip '*.csv' -d /tmp/bts_work
+          BTS_CSV="$(ls /tmp/bts_work/*.csv | head -n 1)"
+          echo "BTS_CSV=$BTS_CSV" >> "$GITHUB_ENV"
+          STATION_PARAMS="$(echo "$STATIONS" | tr ',' '\n' | sed 's/^/station=/' | tr '\n' '&')"
+          START_Y="$YEAR"
+          START_M="$MONTH"
+          END_Y="$(python -c "y,m=${YEAR},${MONTH}; print(y+1 if m==12 else y)")"
+          END_M="$(python -c "m=${MONTH}; print(1 if m==12 else m+1)")"
+          IEM_URL="https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?${STATION_PARAMS}data=vsby&data=gust&data=wxcodes&data=skyc1&data=skyl1&year1=${START_Y}&month1=${START_M}&day1=1&year2=${END_Y}&month2=${END_M}&day2=1&tz=Etc%2FUTC&format=onlycomma&latlon=no&elev=no&missing=M&trace=T&direct=no"
+          curl -fsSL "$IEM_URL" -o /tmp/bts_work/iem.csv
+
+      - name: Run strict temporal train/test calibration
+        env:
+          SPLIT_DATE: ${{ inputs.split_date }}
+        run: |
+          python evals/bts_backtest/calibrate_bts.py \
+            --bts-csv "$BTS_CSV" \
+            --metar-csv /tmp/bts_work/iem.csv \
+            --split-date "$SPLIT_DATE" \
+            --out-dir bts-out
+
+      - name: Upload calibration report & empirical airport-hour baselines
+        uses: actions/upload-artifact@v4
+        with:
+          name: bts-calibration-${{ inputs.year }}-${{ inputs.month }}
+          path: |
+            bts-out/calibration-report.json
+            bts-out/airport-baselines.json
